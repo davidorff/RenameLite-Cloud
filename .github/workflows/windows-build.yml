@@ -666,43 +666,20 @@ jobs:
             }
           '@
 
-            function Set-RenameLiteEditTextByTyping([IntPtr]$edit, [string]$value) {
-              if ($edit -eq [IntPtr]::Zero) { throw "Cannot type into a null RenameLite edit control." }
-              $rect = New-Object RenameLiteShellSmoke+RECT
-              if (![RenameLiteShellSmoke]::GetWindowRect($edit, [ref]$rect)) {
-                throw "Could not inspect the RenameLite edit control rectangle."
+            function Set-RenameLiteEditText([IntPtr]$edit, [string]$value) {
+              if ($edit -eq [IntPtr]::Zero) { throw "Cannot set text on a null RenameLite edit control." }
+              # Use the native Unicode edit-control API instead of synthesizing keystrokes.
+              # The previous keybd_event path could lose focus between sequential GUI checks,
+              # leaving the previous field values untouched on the hosted Windows runner.
+              if (![RenameLiteShellSmoke]::SetWindowText($edit, $value)) {
+                throw "WM_SETTEXT failed for a RenameLite edit control."
               }
-              [void][RenameLiteShellSmoke]::SetForegroundWindow($mainWindow)
-              Start-Sleep -Milliseconds 100
-              [void][RenameLiteShellSmoke]::SetCursorPos(
-                [int](($rect.left + $rect.right) / 2),
-                [int](($rect.top + $rect.bottom) / 2))
-              [RenameLiteShellSmoke]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
-              [RenameLiteShellSmoke]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
-
-              # Select all existing text with a real keyboard shortcut.
-              [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
-              [RenameLiteShellSmoke]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
-              [RenameLiteShellSmoke]::keybd_event(0x41, 0, 0x0002, [IntPtr]::Zero)
-              [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0x0002, [IntPtr]::Zero)
-
-              foreach ($character in $value.ToCharArray()) {
-                $keyData = [int][RenameLiteShellSmoke]::VkKeyScanW([char]$character)
-                if ($keyData -lt 0) { throw "No Windows keyboard mapping for character '$character'." }
-                $virtualKey = $keyData -band 0xFF
-                $modifiers = ($keyData -shr 8) -band 0xFF
-                if (($modifiers -band 2) -ne 0 -or ($modifiers -band 4) -ne 0) {
-                  throw "Unexpected Ctrl/Alt keyboard modifier for character '$character'."
-                }
-                if (($modifiers -band 1) -ne 0) {
-                  [RenameLiteShellSmoke]::keybd_event(0x10, 0, 0, [IntPtr]::Zero)
-                }
-                [RenameLiteShellSmoke]::keybd_event([byte]$virtualKey, 0, 0, [IntPtr]::Zero)
-                [RenameLiteShellSmoke]::keybd_event([byte]$virtualKey, 0, 0x0002, [IntPtr]::Zero)
-                if (($modifiers -band 1) -ne 0) {
-                  [RenameLiteShellSmoke]::keybd_event(0x10, 0, 0x0002, [IntPtr]::Zero)
-                }
+              $actual = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($edit, $actual, $actual.Capacity)
+              if ($actual.ToString() -cne $value) {
+                throw "RenameLite edit control did not retain the requested Unicode text. Expected='$value'; Actual='$($actual.ToString())'."
               }
+              Write-Output "Verified exact Unicode edit-control text: '$value'."
             }
 
             function Wait-RenameLiteApplyDialog() {
@@ -1051,8 +1028,8 @@ jobs:
               if ($currentRowName -cne $caseOnlyOriginal) {
                 throw "$label fixture row mismatch. Expected '$caseOnlyOriginal'; got '$currentRowName'."
               }
-              Set-RenameLiteEditTextByTyping $searchEdit $search
-              Set-RenameLiteEditTextByTyping $replaceEdit $replacement
+              Set-RenameLiteEditText $searchEdit $search
+              Set-RenameLiteEditText $replaceEdit $replacement
               $searchControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($searchEdit)
               $replaceControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($replaceEdit)
               $searchChange = [IntPtr]::new((0x0300 -shl 16) -bor ($searchControlId -band 0xFFFF))
