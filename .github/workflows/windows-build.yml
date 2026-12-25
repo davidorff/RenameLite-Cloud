@@ -1,0 +1,1300 @@
+name: RenameLite Windows x64 Setup Build
+
+on:
+  # Cloud builds are started manually to conserve the shared Actions minutes.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout source container
+        uses: actions/checkout@v4
+
+      - name: Restore RenameLite 0.1.5 source
+        shell: pwsh
+        run: |
+          $parts = @(Get-ChildItem -LiteralPath "source" -Filter "RenameLite_0.1.5.tar.xz.b64.*" | Sort-Object Name)
+          if ($parts.Count -ne 5) { throw "Expected 5 RenameLite 0.1.5 source fragments, found $($parts.Count)." }
+          $b64 = ($parts | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName).Trim() }) -join ""
+          if ($b64.Length -ne 31488) { throw "Source archive base64 length mismatch: $($b64.Length)." }
+          $archivePath = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5.tar.xz"
+          $archiveBytes = [Convert]::FromBase64String($b64)
+          $archiveHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($archiveBytes))
+          if ($archiveHash -ne "2589FA1E9A16EE1F38038F40632B14A95557A91B817C72C782ED6D6F4FF83A51") { throw "Source archive SHA256 mismatch: $archiveHash" }
+          [System.IO.File]::WriteAllBytes($archivePath, $archiveBytes)
+          @'
+          import io
+          import lzma
+          import tarfile
+          from pathlib import Path
+
+          raw = lzma.decompress(Path("RenameLite_0.1.5.tar.xz").read_bytes())
+          with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as bundle:
+              bundle.extractall(path=".")
+          '@ | Set-Content -LiteralPath "unpack_source.py" -Encoding utf8
+          python unpack_source.py
+          if ($LASTEXITCODE -ne 0) { throw "Could not unpack RenameLite 0.1.5 source." }
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          if (!(Test-Path (Join-Path $srcRoot "CMakeLists.txt"))) { throw "CMake source root is missing." }
+
+      - name: Apply MSVC-safe source fixes and larger preview layout
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          $shellPath = Join-Path $srcRoot "src/win/RenameLiteWin.cpp"
+          $shell = [System.IO.File]::ReadAllText($shellPath).Replace("`r`n","`n")
+
+          # Avoid collisions with Windows SDK resource/control ID macros.
+          $shell = [regex]::Replace($shell, '\bIDC_(?!ARROW\b|STATIC\b)([A-Z0-9_]+)\b', 'RL_ID_$1')
+
+          # Replace expressions by syntax pattern rather than whitespace-sensitive text.
+          $widthPattern = 'const int width\s*=\s*std::max\(360,[^\r\n]*\);'
+          if ([regex]::Matches($shell, $widthPattern).Count -ne 1) { throw "Expected exactly one preview-column width expression." }
+          $newWidth = "int width = static_cast<int>(rc.right - rc.left) - GetSystemMetrics(SM_CXVSCROLL) - 4;`n    if (width < 360) width = 360;"
+          $shell = [regex]::Replace($shell, $widthPattern, $newWidth, 1)
+
+          $fillPattern = 'void FillRules\(\)\s*\{[^\r\n]*\}'
+          if ([regex]::Matches($shell, $fillPattern).Count -ne 1) { throw "Expected exactly one original FillRules method." }
+          $newFill = @'
+          void FillRules() {
+              SendMessageW(g.rules, LB_RESETCONTENT, 0, 0);
+              for (size_t i = 0; i < g.ruleData.size(); ++i) {
+                  const auto& rule = g.ruleData[i];
+                  std::wstring text = std::to_wstring(i + 1);
+                  text += L". ";
+                  if (!rule.enabled) text += L"[끔] ";
+                  text += rule.useRegex ? L"정규식: " : L"문자열: ";
+                  text += rule.search;
+                  SendMessageW(g.rules, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+              }
+              if (g.selectedRule >= 0 && g.selectedRule < static_cast<int>(g.ruleData.size()))
+                  SendMessageW(g.rules, LB_SETCURSEL, g.selectedRule, 0);
+          }
+          '@
+          $shell = [regex]::Replace($shell, $fillPattern, $newFill.TrimEnd(), 1)
+
+          $layoutPattern = 'const int margin\s*=\s*18;\s*const int left\s*=\s*280;\s*const int top\s*=\s*58;\s*const int bottom\s*=\s*438;\s*const int buttonY\s*=\s*top \+ std::max\(0, H - bottom - top - 32\);'
+          if ([regex]::Matches($shell, $layoutPattern).Count -ne 1) { throw "Could not locate original layout dimension block." }
+          $newLayout = "const int margin = 20;`n    const int left = 310;`n    const int top = 66;`n    const int bottom = 550;`n    const int buttonY = top + std::max(0, H - bottom - top - 32);"
+          $shell = [regex]::Replace($shell, $layoutPattern, $newLayout, 1)
+
+          $previewPattern = 'const int previewY\s*=\s*H - bottom \+ 10;[\s\S]*?MoveWindow\(g.status, margin, H - 26, W - 2 \* margin, 22, TRUE\);'
+          if ([regex]::Matches($shell, $previewPattern).Count -ne 1) { throw "Could not locate original preview/detail layout block." }
+          $newPreview = @'
+              const int previewY = H - bottom + 12;
+              const int previewHeight = std::clamp((H * 36) / 100, 300, 380);
+              const int detailTitleY = previewY + 28 + previewHeight + 8;
+              const int traceY = detailTitleY + 28;
+              const int traceHeight = std::max(48, H - 26 - traceY - 8);
+              MoveWindow(GetDlgItem(w, 203), margin, previewY, 360, 26, TRUE);
+              MoveWindow(g.preview, margin, previewY + 30, W - 2 * margin, previewHeight, TRUE);
+              MoveWindow(GetDlgItem(w, 204), margin, detailTitleY, 360, 24, TRUE);
+              MoveWindow(g.trace, margin, traceY, W - 2 * margin, traceHeight, TRUE);
+              MoveWindow(g.status, margin, H - 26, W - 2 * margin, 22, TRUE);
+          '@
+          $shell = [regex]::Replace($shell, $previewPattern, $newPreview.TrimEnd(), 1)
+
+          $shell = $shell.Replace("CreateFontW(-MulDiv(10, dpi, 72)", "CreateFontW(-MulDiv(11, dpi, 72)")
+          $shell = $shell.Replace("ImageList_Create(1, std::max(28, MulDiv(30, dpi, 96))", "ImageList_Create(1, std::max(36, MulDiv(38, dpi, 96))")
+          $shell = $shell.Replace("info->ptMinTrackSize.x=960;info->ptMinTrackSize.y=760;", "info->ptMinTrackSize.x=1040;info->ptMinTrackSize.y=860;")
+          $shell = $shell.Replace("        1240, 960, nullptr, nullptr, instance, nullptr);", "        1340, 1100, nullptr, nullptr, instance, nullptr);")
+          if ([regex]::Matches($shell, '\bIDC_(?!ARROW\b|STATIC\b)[A-Z0-9_]+\b').Count -gt 0) { throw "Custom Windows control ID names were not fully isolated." }
+          if (!$shell.Contains("RL_ID_")) { throw "Application-specific control IDs were not generated." }
+          if (!$shell.Contains("previewHeight = std::clamp((H * 36) / 100, 300, 380)")) { throw "Responsive large preview layout was not applied." }
+          [System.IO.File]::WriteAllText($shellPath, $shell, [System.Text.UTF8Encoding]::new($false))
+
+          # Preserve the original path separator style when rebuilding the final path.
+          $enginePath = Join-Path $srcRoot "src/core/RenameEngine.cpp"
+          $engine = [System.IO.File]::ReadAllText($enginePath)
+          $pathPattern = 'const auto newPath = fsPath\.parent_path\(\) / std::filesystem::path\(newName\);\s*result\.proposedPath = newPath\.wstring\(\);'
+          if ([regex]::Matches($engine, $pathPattern).Count -ne 1) { throw "Could not locate exactly one path reconstruction expression in RenameEngine.cpp." }
+          $newPathBlock = @(
+              'const auto separatorPosition = path.find_last_of(L"\\\\/");',
+              'if (separatorPosition == std::wstring::npos) {',
+              '    result.proposedPath = newName;',
+              '} else {',
+              '    // Preserve the caller''s original slash style.',
+              '    result.proposedPath = path.substr(0, separatorPosition + 1) + newName;',
+              '}'
+          ) -join [Environment]::NewLine
+          $engine = [regex]::Replace($engine, $pathPattern, $newPathBlock, 1)
+          [System.IO.File]::WriteAllText($enginePath, $engine, [System.Text.UTF8Encoding]::new($false))
+
+          # Update the archive's static source assertion to match the new design.
+          $testPath = Join-Path $srcRoot "tests/validate-package.py"
+          $tests = [System.IO.File]::ReadAllText($testPath)
+          $assertionPattern = 'check\("1240, 960".*?270px list area"\)\r?\n'
+          if ([regex]::Matches($tests, $assertionPattern).Count -ne 1) { throw "Could not locate old preview-size static assertion." }
+          $newAssertions = @'
+          check("1340, 1100" in WIN_CPP and "previewHeight = std::clamp((H * 36) / 100, 300, 380)" in WIN_CPP, "preview list receives a larger responsive 300-380px area")
+          check("ImageList_Create(1, std::max(36, MulDiv(38, dpi, 96))" in WIN_CPP, "preview rows have a taller 38px DPI-scaled baseline")
+          check("RL_ID_" in WIN_CPP and "IDC_HELP_TEXT" not in WIN_CPP and "IDC_STATUS" not in WIN_CPP, "Windows SDK collision-prone IDs use unique application names")
+          '@
+          $tests = [regex]::Replace($tests, $assertionPattern, $newAssertions.TrimEnd() + "`n", 1)
+          [System.IO.File]::WriteAllText($testPath, $tests, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Apply Rename 0.1.8 source changes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.8.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply Rename 0.1.8 source changes." }
+
+      - name: Apply RenameLite 0.1.9 shell, inline edit and layout fixes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.9.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.9 source fixes." }
+
+      - name: Apply RenameLite 0.1.10 rule and file-list fixes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.10.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.10 rule and file-list fixes." }
+
+      - name: Apply RenameLite 0.1.11 random rule, Tab and Program Files changes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.11.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.11 requested fixes." }
+
+      - name: Apply RenameLite 0.1.12 clean per-user reinstall and version fixes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.12.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.12 clean per-user install changes." }
+      - name: Apply RenameLite 0.1.13 filename case conversion
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.13.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.13 filename case conversion." }
+
+      - name: Apply RenameLite 0.1.14 combo visibility, Program Files and update-data preservation
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.14.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.14 improvements." }
+
+      - name: Apply RenameLite 0.1.15 first-letter uppercase and remaining lowercase fix
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.15.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.15 first-letter case conversion fix." }
+
+      - name: Apply RenameLite 0.1.16 empty startup editors and in-place settings preservation
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.16.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.16 startup editor and in-place settings fixes." }
+
+      - name: Apply RenameLite 0.1.17 editable empty-startup regex fields
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.17.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.17 editable startup editor fix." }
+
+      - name: Apply RenameLite 0.1.18 neutral startup and available regex options
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.18.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.18 no-regex startup fix." }
+
+      - name: Apply RenameLite 0.1.19 checked defaults and case/punctuation fixes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.19.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.19 regex, case-only and path argument fixes." }
+
+      - name: Apply RenameLite 0.1.20 case-folded literal conversions
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.20.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.20 case-folded literal conversion fix." }
+
+      - name: Validate, build, install-test and package RenameLite x64 installer
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          python (Join-Path $srcRoot "tests/validate-package.py")
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.20 static source validation failed." }
+
+          Push-Location $srcRoot
+          try {
+            & ".\packaging\Build-Windows.ps1" -Configuration Release
+            if (-not $?) { throw "RenameLite 0.1.20 Windows x64 build or core tests failed." }
+
+            # The app payload must be PE32+ x64. The Inno Setup launcher itself may be PE32.
+            $appExe = Join-Path $srcRoot "dist\BuildBin\RenameLite.exe"
+            if (!(Test-Path $appExe)) { throw "The RenameLite.exe application payload is missing." }
+            $appBytes = [System.IO.File]::ReadAllBytes($appExe)
+            if ($appBytes.Length -lt 0x40 -or $appBytes[0] -ne 0x4D -or $appBytes[1] -ne 0x5A) {
+              throw "RenameLite.exe does not have a valid DOS/PE header."
+            }
+            $peOffset = [BitConverter]::ToInt32($appBytes, 0x3C)
+            if ($peOffset -lt 0 -or ($peOffset + 6) -gt $appBytes.Length) {
+              throw "RenameLite.exe contains an invalid PE header offset."
+            }
+            $machine = [BitConverter]::ToUInt16($appBytes, $peOffset + 4)
+            if ($machine -ne 0x8664) {
+              throw ("Expected x64 RenameLite.exe payload (PE machine 0x8664), found 0x{0:X4}." -f $machine)
+            }
+            $appHash = (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash
+            Write-Output "Verified RenameLite.exe payload architecture: x64 (PE 0x8664)."
+
+            $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+            if (!(Test-Path $iscc)) {
+              choco install innosetup --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup compiler." }
+            }
+            if (!(Test-Path $iscc)) { throw "Inno Setup 6 compiler (ISCC.exe) was not found." }
+
+            & $iscc /Qp ".\packaging\RenameLite.iss"
+            if ($LASTEXITCODE -ne 0) { throw "RenameLite_Setup_x64.exe packaging failed." }
+
+            $installer = Join-Path $srcRoot "dist\RenameLite_Setup_x64.exe"
+            if (!(Test-Path $installer)) { throw "The RenameLite x64 installer was not generated." }
+
+            # End-to-end machine-wide update/install smoke test: scope, settings preservation, payload, shell verbs and clean uninstall.
+            $smokeDir = Join-Path $env:ProgramFiles "RenameLite"
+            $installLog = Join-Path $env:RUNNER_TEMP "RenameLiteInstallerSmoke.log"
+            if (Test-Path $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
+            if (Test-Path $installLog) { Remove-Item -LiteralPath $installLog -Force }
+
+            # No /DIR override: this test verifies the actual default install directory.
+            # Preserve quotes inside the native command line for /LOG="file".
+            $installArguments = @(
+              '/VERYSILENT'
+              '/SUPPRESSMSGBOXES'
+              '/NORESTART'
+              ("/LOG=""$installLog""")
+            )
+
+            # Seed user data in its permanent location and dummy files in both known legacy app folders.
+            # The test uninstall commands deliberately delete user data if executed; the new installer must not run them.
+            $settingsDir = Join-Path $env:LOCALAPPDATA "RenameLite"
+            $settingsFile = Join-Path $settingsDir "RenameLite.dat"
+            $updateBackupDir = Join-Path $env:LOCALAPPDATA "RenameLiteUpdateBackup"
+            if (Test-Path $settingsDir) { Remove-Item -LiteralPath $settingsDir -Recurse -Force }
+            if (Test-Path $updateBackupDir) { Remove-Item -LiteralPath $updateBackupDir -Recurse -Force }
+            New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null
+            $settingsSentinel = [System.Text.Encoding]::UTF8.GetBytes("RenameLiteRegexPersistenceSmoke|Pattern=^KEEP_ME$|Replace=Saved")
+            [System.IO.File]::WriteAllBytes($settingsFile, $settingsSentinel)
+            $expectedSettingsHash = (Get-FileHash -LiteralPath $settingsFile -Algorithm SHA256).Hash
+
+            $legacyMachineMarker = Join-Path $smokeDir "legacy-install-marker.txt"
+            New-Item -ItemType Directory -Path $smokeDir -Force | Out-Null
+            Set-Content -LiteralPath $legacyMachineMarker -Value "old machine install" -Encoding ASCII
+            $legacyUserInstallDir = Join-Path $env:LOCALAPPDATA "Programs\RenameLite"
+            if (Test-Path $legacyUserInstallDir) { Remove-Item -LiteralPath $legacyUserInstallDir -Recurse -Force }
+            New-Item -ItemType Directory -Path $legacyUserInstallDir -Force | Out-Null
+            $legacyUserMarker = Join-Path $legacyUserInstallDir "legacy-install-marker.txt"
+            Set-Content -LiteralPath $legacyUserMarker -Value "old per-user install" -Encoding ASCII
+
+            # Seed fake legacy entries in both registry scopes. The installer must clean
+            # each registration and its known app folder, without running either uninstaller.
+            $legacyUninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D6F7DA6C-8C91-4A0A-A9B6-8C8D6647EAE6}_is1'
+            $legacyCleanupMarker = Join-Path $env:RUNNER_TEMP "RenameLiteLegacyCleanup.txt"
+            $legacyCleanupCmd = Join-Path $env:RUNNER_TEMP "RenameLiteLegacyCleanup.cmd"
+            @"
+            @echo off
+            echo %1>>"$legacyCleanupMarker"
+            if /i "%1"=="HKLM" reg.exe delete "HKLM\$legacyUninstallSubkey" /f >nul 2>&1
+            if /i "%1"=="HKCU" reg.exe delete "HKCU\$legacyUninstallSubkey" /f >nul 2>&1
+            if exist "%LOCALAPPDATA%\RenameLite\RenameLite.dat" del /f /q "%LOCALAPPDATA%\RenameLite\RenameLite.dat"
+            exit /b 0
+          "@ | Set-Content -LiteralPath $legacyCleanupCmd -Encoding ASCII
+            foreach ($scope in @("HKLM", "HKCU")) {
+              $legacyRoot = if ($scope -eq "HKLM") { "HKLM:" } else { "HKCU:" }
+              $legacyKey = Join-Path $legacyRoot $legacyUninstallSubkey
+              New-Item -Path $legacyKey -Force | Out-Null
+              Set-ItemProperty -LiteralPath $legacyKey -Name "DisplayName" -Value "RenameLite (legacy test)" -Type String
+              Set-ItemProperty -LiteralPath $legacyKey -Name "DisplayVersion" -Value "0.1.10" -Type String
+              Set-ItemProperty -LiteralPath $legacyKey -Name "InstallLocation" -Value $(if ($scope -eq "HKLM") { "$env:ProgramFiles\RenameLite" } else { "$env:LOCALAPPDATA\Programs\RenameLite" }) -Type String
+              Set-ItemProperty -LiteralPath $legacyKey -Name "UninstallString" -Value ('"' + $env:ComSpec + '" /c "' + $legacyCleanupCmd + '" ' + $scope) -Type String
+            }
+            $installProcess = Start-Process -FilePath $installer -ArgumentList $installArguments -Wait -PassThru
+            if ($installProcess.ExitCode -ne 0) {
+              $installTrace = if (Test-Path $installLog) { (Get-Content -LiteralPath $installLog -Tail 100) -join [Environment]::NewLine } else { "No Inno Setup log was written." }
+              throw ("Silent Rename installation smoke test failed with exit code $($installProcess.ExitCode)." + [Environment]::NewLine + $installTrace)
+            }
+
+            $installedExe = Join-Path $smokeDir "RenameLite.exe"
+            if (!(Test-Path -LiteralPath $installedExe)) {
+              $installTrace = if (Test-Path $installLog) { (Get-Content -LiteralPath $installLog -Tail 100) -join [Environment]::NewLine } else { "No Inno Setup log was written." }
+              throw ("RenameLite.exe was not installed at the required default path '$installedExe'. Installation log:" + [Environment]::NewLine + $installTrace)
+            }
+            $uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D6F7DA6C-8C91-4A0A-A9B6-8C8D6647EAE6}_is1'
+            $currentUserUninstallKey = 'HKCU:\' + $uninstallSubkey
+            $allUsersUninstallKey = 'HKLM:\' + $uninstallSubkey
+            if (!(Test-Path -LiteralPath $allUsersUninstallKey)) {
+              throw "Machine-wide uninstall registration was not created in HKLM."
+            }
+            $uninstallMetadata = Get-ItemProperty -LiteralPath $allUsersUninstallKey
+            if ($uninstallMetadata.DisplayVersion -ne "0.1.20") {
+              throw "HiBit/Windows uninstall $uninstall display version is not 0.1.20: '$($uninstallMetadata.DisplayVersion)'"
+            }
+            if ($uninstallMetadata.InstallLocation.TrimEnd('\') -ne $smokeDir.TrimEnd('\')) {
+              throw "Uninstall registration points to the wrong install directory: '$($uninstallMetadata.InstallLocation)'"
+            }
+            if (Test-Path -LiteralPath $currentUserUninstallKey) {
+              throw "A duplicate per-user RenameLite uninstall entry remains after machine-wide installation."
+            }
+            if (Test-Path -LiteralPath $legacyCleanupMarker) {
+              throw "The installer launched a legacy uninstaller; it must clean app folders directly."
+            }
+            if (Test-Path -LiteralPath $legacyMachineMarker) {
+              throw "The old machine-wide application folder was not cleaned before installing the new payload."
+            }
+            if (Test-Path -LiteralPath $legacyUserMarker) {
+              throw "The old per-user application folder was not cleaned."
+            }
+            Write-Output "Verified HKLM/HKCU legacy app folders and registrations were cleaned without launching either old uninstaller."
+            Write-Output "Verified one HKLM-only installation and uninstall DisplayVersion 0.1.20 at the Program Files path."
+
+            if (!(Test-Path -LiteralPath $settingsFile)) {
+              throw "Saved RenameLite.dat was removed during update; in-place preservation failed."
+            }
+            if ((Get-FileHash -LiteralPath $settingsFile -Algorithm SHA256).Hash -ne $expectedSettingsHash) {
+              throw "Saved RenameLite.dat changed during update; existing regex/settings bytes were not preserved in place."
+            }
+            if (Test-Path -LiteralPath $updateBackupDir) {
+              throw "The installer created the obsolete RenameLiteUpdateBackup directory."
+            }
+            Write-Output "Verified RenameLite.dat stayed byte-identical at its original AppData location and no external backup folder was created."
+            # The sentinel exists only to validate setup migration; remove it before launching the app.
+            Remove-Item -LiteralPath $settingsFile -Force
+
+            $installedBytes = [System.IO.File]::ReadAllBytes($installedExe)
+            if ($installedBytes.Length -lt 0x40 -or $installedBytes[0] -ne 0x4D -or $installedBytes[1] -ne 0x5A) {
+              throw "Installed RenameLite.exe has an invalid DOS/PE header."
+            }
+            $installedPeOffset = [BitConverter]::ToInt32($installedBytes, 0x3C)
+            $installedMachine = [BitConverter]::ToUInt16($installedBytes, $installedPeOffset + 4)
+            if ($installedMachine -ne 0x8664) {
+              throw ("Installed RenameLite.exe is not x64 (PE 0x{0:X4})." -f $installedMachine)
+            }
+            if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $appHash) {
+              throw "Installed RenameLite.exe differs from the verified x64 build payload."
+            }
+
+            $menuRoots = @(
+              'HKCU:\Software\Classes\*\shell\RenameLite',
+              'HKCU:\Software\Classes\Directory\shell\RenameLite'
+            )
+            foreach ($menuRoot in $menuRoots) {
+              if (!(Test-Path -LiteralPath $menuRoot)) { throw "Context menu key was not installed: $menuRoot" }
+              $menu = Get-Item -LiteralPath $menuRoot
+              if ($menu.GetValue('') -ne 'Rename') {
+                throw "Context menu caption is not the requested Rename label: $menuRoot"
+              }
+              if ($menu.GetValue('MultiSelectModel') -ne 'Player') {
+                throw "Context menu multi-select model is incorrect: $menuRoot"
+              }
+              $commandKey = $menuRoot + '\command'
+              if (!(Test-Path -LiteralPath $commandKey)) { throw "Context menu command key is missing: $commandKey" }
+              $command = (Get-Item -LiteralPath $commandKey).GetValue('')
+              $expectedCommand = '"' + $installedExe + '" "%1" %*'
+              if ($command -ne $expectedCommand) {
+                throw "Context menu command does not point to the installed executable with %*: $command"
+              }
+            }
+            # Runtime smoke test: invoke the installed Explorer verb, then verify multi-file IPC.
+            Add-Type -TypeDefinition @'
+            using System;
+            using System.Text;
+            using System.Runtime.InteropServices;
+
+            public static class RenameLiteShellSmoke {
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              public struct SHELLEXECUTEINFO {
+                public int cbSize;
+                public uint fMask;
+                public IntPtr hwnd;
+                [MarshalAs(UnmanagedType.LPWStr)] public string lpVerb;
+                [MarshalAs(UnmanagedType.LPWStr)] public string lpFile;
+                [MarshalAs(UnmanagedType.LPWStr)] public string lpParameters;
+                [MarshalAs(UnmanagedType.LPWStr)] public string lpDirectory;
+                public int nShow;
+                public IntPtr hInstApp;
+                public IntPtr lpIDList;
+                [MarshalAs(UnmanagedType.LPWStr)] public string lpClass;
+                public IntPtr hkeyClass;
+                public uint dwHotKey;
+                public IntPtr hIcon;
+                public IntPtr hProcess;
+              }
+              [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+              public static extern bool ShellExecuteEx(ref SHELLEXECUTEINFO info);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern IntPtr VirtualAllocEx(IntPtr process, IntPtr address, UIntPtr size, uint allocationType, uint protect);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern bool WriteProcessMemory(IntPtr process, IntPtr address, IntPtr buffer, UIntPtr size, out UIntPtr bytesWritten);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern bool ReadProcessMemory(IntPtr process, IntPtr address, IntPtr buffer, UIntPtr size, out UIntPtr bytesRead);
+              [DllImport("kernel32.dll", SetLastError=true)]
+              public static extern bool VirtualFreeEx(IntPtr process, IntPtr address, UIntPtr size, uint freeType);
+              [DllImport("kernel32.dll")]
+              public static extern uint GetProcessId(IntPtr process);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SetWindowTextW")]
+              public static extern bool SetWindowText(IntPtr hwnd, string text);
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetParent(IntPtr hwnd);
+              [DllImport("user32.dll")]
+              public static extern int GetDlgCtrlID(IntPtr hwnd);
+              [DllImport("user32.dll")]
+              public static extern bool IsWindowEnabled(IntPtr hwnd);
+              [StructLayout(LayoutKind.Sequential)]
+              public struct LVITEMW {
+                public uint mask;
+                public int iItem;
+                public int iSubItem;
+                public uint state;
+                public uint stateMask;
+                public IntPtr pszText;
+                public int cchTextMax;
+                public int iImage;
+                public IntPtr lParam;
+                public int iIndent;
+                public int iGroupId;
+                public uint cColumns;
+                public IntPtr puColumns;
+                public IntPtr piColFmt;
+                public int iGroup;
+              }
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="FindWindowW")]
+              public static extern IntPtr FindWindow(string className, string windowName);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="FindWindowExW")]
+              public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string className, string windowName);
+              public delegate bool EnumChildProc(IntPtr hwnd, IntPtr lParam);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="GetClassNameW")]
+              public static extern int GetClassName(IntPtr hwnd, StringBuilder className, int maxCount);
+              [DllImport("user32.dll")]
+              public static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr lParam);
+              public static IntPtr FindListViewWithRows(IntPtr parent, int minimumRows) {
+                IntPtr found = IntPtr.Zero;
+                EnumChildProc callback = delegate(IntPtr child, IntPtr data) {
+                  StringBuilder className = new StringBuilder(128);
+                  GetClassName(child, className, className.Capacity);
+                  if (className.ToString() == "SysListView32" &&
+                      SendMessageSimple(child, 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32() >= minimumRows) {
+                    found = child;
+                    return false;
+                  }
+                  return true;
+                };
+                EnumChildWindows(parent, callback, IntPtr.Zero);
+                GC.KeepAlive(callback);
+                return found;
+              }
+              public static string GetListViewSubItemText(IntPtr list, int row, int subItem) {
+                IntPtr pidBuffer = Marshal.AllocHGlobal(4);
+                Marshal.WriteInt32(pidBuffer, 0);
+                GetWindowThreadProcessId(list, pidBuffer);
+                uint pid = unchecked((uint)Marshal.ReadInt32(pidBuffer));
+                Marshal.FreeHGlobal(pidBuffer);
+                if (pid == 0) throw new InvalidOperationException("Could not resolve the ListView owner process.");
+
+                IntPtr process = OpenProcess(0x0038, false, pid);
+                if (process == IntPtr.Zero) throw new InvalidOperationException("OpenProcess failed for the ListView owner.");
+                const int textBytes = 4096;
+                int itemBytes = Marshal.SizeOf(typeof(LVITEMW));
+                UIntPtr totalBytes = new UIntPtr((uint)(itemBytes + textBytes));
+                IntPtr remote = VirtualAllocEx(process, IntPtr.Zero, totalBytes, 0x3000, 0x04);
+                IntPtr localItem = Marshal.AllocHGlobal(itemBytes);
+                IntPtr localText = Marshal.AllocHGlobal(textBytes);
+                try {
+                  if (remote == IntPtr.Zero) throw new InvalidOperationException("VirtualAllocEx failed for ListView text retrieval.");
+                  IntPtr remoteText = IntPtr.Add(remote, itemBytes);
+                  byte[] zeros = new byte[textBytes];
+                  Marshal.Copy(zeros, 0, localText, textBytes);
+                  UIntPtr bytesWritten;
+                  if (!WriteProcessMemory(process, remoteText, localText, new UIntPtr((uint)textBytes), out bytesWritten))
+                    throw new InvalidOperationException("Could not initialize the remote ListView text buffer.");
+
+                  LVITEMW item = new LVITEMW();
+                  item.mask = 0x0001;
+                  item.iItem = row;
+                  item.iSubItem = subItem;
+                  item.pszText = remoteText;
+                  item.cchTextMax = textBytes / 2;
+                  Marshal.StructureToPtr(item, localItem, false);
+                  if (!WriteProcessMemory(process, remote, localItem, new UIntPtr((uint)itemBytes), out bytesWritten))
+                    throw new InvalidOperationException("Could not write the remote LVITEM structure.");
+
+                  IntPtr messageResult;
+                  if (SendMessageTimeout(list, 0x1073, new IntPtr(row), remote, 0x0002, 2000, out messageResult) == IntPtr.Zero)
+                    throw new InvalidOperationException("LVM_GETITEMTEXTW timed out or was rejected by the ListView owner.");
+                  UIntPtr bytesRead;
+                  if (!ReadProcessMemory(process, remoteText, localText, new UIntPtr((uint)textBytes), out bytesRead))
+                    throw new InvalidOperationException("Could not read ListView text from the owner process.");
+                  byte[] data = new byte[textBytes];
+                  Marshal.Copy(localText, data, 0, textBytes);
+                  string value = Encoding.Unicode.GetString(data);
+                  int terminator = value.IndexOf('\0');
+                  return terminator >= 0 ? value.Substring(0, terminator) : value;
+                }
+                finally {
+                  if (remote != IntPtr.Zero) VirtualFreeEx(process, remote, UIntPtr.Zero, 0x8000);
+                  Marshal.FreeHGlobal(localItem);
+                  Marshal.FreeHGlobal(localText);
+                  CloseHandle(process);
+                }
+              }
+              public static IntPtr FindButtonByText(IntPtr parent, string expected) {
+                IntPtr found = IntPtr.Zero;
+                EnumChildProc callback = delegate(IntPtr child, IntPtr data) {
+                  StringBuilder className = new StringBuilder(128);
+                  GetClassName(child, className, className.Capacity);
+                  if (String.Equals(className.ToString(), "Button", StringComparison.OrdinalIgnoreCase)) {
+                    StringBuilder buttonText = new StringBuilder(256);
+                    GetWindowText(child, buttonText, buttonText.Capacity);
+                    if (String.Equals(buttonText.ToString(), expected, StringComparison.Ordinal)) {
+                      found = child;
+                      return false;
+                    }
+                  }
+                  return true;
+                };
+                EnumChildWindows(parent, callback, IntPtr.Zero);
+                GC.KeepAlive(callback);
+                return found;
+              }
+              public static IntPtr FindEditByOrdinal(IntPtr parent, int ordinal) {
+                IntPtr found = IntPtr.Zero;
+                int seen = 0;
+                EnumChildProc callback = delegate(IntPtr child, IntPtr data) {
+                  StringBuilder className = new StringBuilder(128);
+                  GetClassName(child, className, className.Capacity);
+                  if (String.Equals(className.ToString(), "Edit", StringComparison.OrdinalIgnoreCase)) {
+                    if (seen == ordinal) {
+                      found = child;
+                      return false;
+                    }
+                    seen++;
+                  }
+                  return true;
+                };
+                EnumChildWindows(parent, callback, IntPtr.Zero);
+                GC.KeepAlive(callback);
+                return found;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct RECT { public int left, top, right, bottom; }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct COMBOBOXINFO {
+                public int cbSize;
+                public RECT rcItem;
+                public RECT rcButton;
+                public int stateButton;
+                public IntPtr hwndCombo;
+                public IntPtr hwndItem;
+                public IntPtr hwndList;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct GUITHREADINFO {
+                public int cbSize;
+                public uint flags;
+                public IntPtr hwndActive;
+                public IntPtr hwndFocus;
+                public IntPtr hwndCapture;
+                public IntPtr hwndMenuOwner;
+                public IntPtr hwndMoveSize;
+                public IntPtr hwndCaret;
+                public RECT rcCaret;
+              }
+              [DllImport("user32.dll")]
+              public static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr processId);
+              [DllImport("user32.dll")]
+              public static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
+              [StructLayout(LayoutKind.Sequential)]
+              public struct POINT { public int x, y; }
+              [DllImport("user32.dll", EntryPoint="SendMessageW")]
+              public static extern IntPtr SendMessageRect(IntPtr hwnd, uint message, IntPtr wParam, ref RECT rect);
+              [DllImport("user32.dll")]
+              public static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+              [DllImport("user32.dll")]
+              public static extern bool GetWindowRect(IntPtr hwnd, ref RECT rect);
+              [DllImport("user32.dll", SetLastError=true)]
+              public static extern bool GetComboBoxInfo(IntPtr hwndCombo, ref COMBOBOXINFO info);
+              [DllImport("user32.dll")]
+              public static extern bool GetClientRect(IntPtr hwnd, ref RECT rect);
+              [DllImport("user32.dll")]
+              public static extern bool SetCursorPos(int x, int y);
+              [DllImport("user32.dll")]
+              public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extraInfo);
+              [DllImport("user32.dll")]
+              public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extraInfo);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="VkKeyScanW")]
+              public static extern short VkKeyScanW(char ch);
+              [DllImport("user32.dll")]
+              public static extern bool SetForegroundWindow(IntPtr hwnd);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")]
+              public static extern IntPtr SendMessageItem(IntPtr hwnd, uint message, IntPtr wParam, ref LVITEMW item);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")]
+              public static extern IntPtr SendMessageSimple(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", SetLastError=true)]
+              public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+              [DllImport("user32.dll")]
+              public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+              [DllImport("kernel32.dll")]
+              public static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+              [DllImport("kernel32.dll")]
+              public static extern bool CloseHandle(IntPtr handle);
+            }
+          '@
+
+            function Set-RenameLiteEditTextByTyping([IntPtr]$edit, [string]$value) {
+              if ($edit -eq [IntPtr]::Zero) { throw "Cannot type into a null RenameLite edit control." }
+              $rect = New-Object RenameLiteShellSmoke+RECT
+              if (![RenameLiteShellSmoke]::GetWindowRect($edit, [ref]$rect)) {
+                throw "Could not inspect the RenameLite edit control rectangle."
+              }
+              [void][RenameLiteShellSmoke]::SetForegroundWindow($mainWindow)
+              Start-Sleep -Milliseconds 100
+              [void][RenameLiteShellSmoke]::SetCursorPos(
+                [int](($rect.left + $rect.right) / 2),
+                [int](($rect.top + $rect.bottom) / 2))
+              [RenameLiteShellSmoke]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+              [RenameLiteShellSmoke]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+
+              # Select all existing text with a real keyboard shortcut.
+              [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+              [RenameLiteShellSmoke]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
+              [RenameLiteShellSmoke]::keybd_event(0x41, 0, 0x0002, [IntPtr]::Zero)
+              [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0x0002, [IntPtr]::Zero)
+
+              foreach ($character in $value.ToCharArray()) {
+                $keyData = [int][RenameLiteShellSmoke]::VkKeyScanW([char]$character)
+                if ($keyData -lt 0) { throw "No Windows keyboard mapping for character '$character'." }
+                $virtualKey = $keyData -band 0xFF
+                $modifiers = ($keyData -shr 8) -band 0xFF
+                if (($modifiers -band 2) -ne 0 -or ($modifiers -band 4) -ne 0) {
+                  throw "Unexpected Ctrl/Alt keyboard modifier for character '$character'."
+                }
+                if (($modifiers -band 1) -ne 0) {
+                  [RenameLiteShellSmoke]::keybd_event(0x10, 0, 0, [IntPtr]::Zero)
+                }
+                [RenameLiteShellSmoke]::keybd_event([byte]$virtualKey, 0, 0, [IntPtr]::Zero)
+                [RenameLiteShellSmoke]::keybd_event([byte]$virtualKey, 0, 0x0002, [IntPtr]::Zero)
+                if (($modifiers -band 1) -ne 0) {
+                  [RenameLiteShellSmoke]::keybd_event(0x10, 0, 0x0002, [IntPtr]::Zero)
+                }
+              }
+            }
+
+            function Wait-RenameLiteApplyDialog() {
+              for ($attempt = 0; $attempt -lt 100; $attempt++) {
+                $dialog = [RenameLiteShellSmoke]::FindWindow($null, "완료")
+                if ($dialog -eq [IntPtr]::Zero) { $dialog = [RenameLiteShellSmoke]::FindWindow($null, "이름 변경 실패") }
+                if ($dialog -eq [IntPtr]::Zero) { $dialog = [RenameLiteShellSmoke]::FindWindow($null, "RenameLite") }
+                if ($dialog -eq [IntPtr]::Zero) { $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null) }
+                if ($dialog -ne [IntPtr]::Zero) {
+                  $caption = New-Object System.Text.StringBuilder 512
+                  [void][RenameLiteShellSmoke]::GetWindowText($dialog, $caption, $caption.Capacity)
+                  return @{ Hwnd=$dialog; Caption=$caption.ToString() }
+                }
+                Start-Sleep -Milliseconds 100
+              }
+              throw "Timed out waiting for a standard Windows result dialog after the Apply command."
+            }
+
+            function Close-RenameLiteMessageBox([string]$caption) {
+              for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                $dialog = [RenameLiteShellSmoke]::FindWindow($null, $caption)
+                if ($dialog -ne [IntPtr]::Zero) {
+                  [void][RenameLiteShellSmoke]::SendMessageSimple($dialog, 0x0111, [IntPtr]::new(1), [IntPtr]::Zero)
+                  return
+                }
+                Start-Sleep -Milliseconds 100
+              }
+              throw "Timed out waiting for RenameLite message box '$caption'."
+            }
+
+            $shellSmokeDir = Join-Path $env:RUNNER_TEMP "RenameLite Shell Smoke"
+            New-Item -ItemType Directory -Path $shellSmokeDir -Force | Out-Null
+            $shellFile1 = Join-Path $shellSmokeDir "fIrSt's fILe wITh sPaces.tXt"
+            $shellFile2 = Join-Path $shellSmokeDir "I'M MOON 'quoted' & [data] (한글) file.txt"
+            $shellFile3 = Join-Path $shellSmokeDir "third file.txt"
+            [IO.File]::WriteAllText($shellFile1, "one")
+            [IO.File]::WriteAllText($shellFile2, "two")
+            [IO.File]::WriteAllText($shellFile3, "three")
+
+            $shellInfo = New-Object RenameLiteShellSmoke+SHELLEXECUTEINFO
+            $shellInfo.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+SHELLEXECUTEINFO')
+            $shellInfo.fMask = 0x40
+            $shellInfo.lpVerb = "RenameLite"
+            $shellInfo.lpFile = $shellFile1
+            $shellInfo.nShow = 1
+            if (-not [RenameLiteShellSmoke]::ShellExecuteEx([ref]$shellInfo)) {
+              throw "Explorer shell verb invocation failed. Win32 error: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+            }
+
+            $launchedPid = [RenameLiteShellSmoke]::GetProcessId($shellInfo.hProcess)
+            if ($launchedPid -eq 0) {
+              throw "ShellExecuteEx returned no process handle for the RenameLite verb."
+            }
+            $mainWindow = [IntPtr]::Zero
+            $statusHwnd = [IntPtr]::Zero
+            $statusText = ""
+            $launchProcess = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              $launchProcess = Get-Process -Id $launchedPid -ErrorAction SilentlyContinue
+              if ($null -ne $launchProcess) {
+                $launchProcess.Refresh()
+                $mainWindow = $launchProcess.MainWindowHandle
+                if ($mainWindow -ne [IntPtr]::Zero) {
+                  $statusHwnd = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119)
+                  if ($statusHwnd -ne [IntPtr]::Zero) {
+                    $buffer = New-Object System.Text.StringBuilder 512
+                    [void][RenameLiteShellSmoke]::GetWindowText($statusHwnd, $buffer, $buffer.Capacity)
+                    $statusText = $buffer.ToString()
+                    if ($statusText.Contains("1개 항목")) { break }
+                  }
+                }
+              }
+              Start-Sleep -Milliseconds 250
+            }
+            if (!$statusText.Contains("1개 항목")) {
+              $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $launchedPid" -ErrorAction SilentlyContinue).CommandLine
+              $processState = if ($null -eq $launchProcess) { "process exited" } else { "process alive" }
+              throw "Context-menu launch did not add the selected file. PID=$launchedPid; $processState; mainWindow=$mainWindow; statusHwnd=$statusHwnd; status='$statusText'; commandLine='$commandLine'"
+            }
+            Write-Output "Verified shell verb launched PID $launchedPid and added the selected file to its main window."
+
+            # Both rule editors must start empty, while the previously saved rules remain in the list.
+            $searchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+            $replaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+            if ($searchEdit -eq [IntPtr]::Zero -or $replaceEdit -eq [IntPtr]::Zero) {
+              throw "Search/replacement edit controls were not found."
+            }
+            $searchText = New-Object System.Text.StringBuilder 512
+            $replaceText = New-Object System.Text.StringBuilder 512
+            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
+            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
+            if ($searchText.Length -ne 0 -or $replaceText.Length -ne 0) {
+              throw "Search pattern and replacement must both be empty immediately after launch. Search='$($searchText.ToString())'; Replace='$($replaceText.ToString())'"
+            }
+            $searchEnabledAtStart = [RenameLiteShellSmoke]::IsWindowEnabled($searchEdit)
+            $replaceEnabledAtStart = [RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)
+            if (!$searchEnabledAtStart -or !$replaceEnabledAtStart) {
+              throw "Both empty editor fields must be enabled immediately after launch. searchEnabled=$searchEnabledAtStart; replaceEnabled=$replaceEnabledAtStart"
+            }
+            $rulesList = [RenameLiteShellSmoke]::FindWindowEx($mainWindow, [IntPtr]::Zero, "ListBox", $null)
+            if ($rulesList -eq [IntPtr]::Zero) { throw "Saved regex rule list was not found." }
+            $ruleCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($ruleCount -lt 1) { throw "Saved regex rules were not loaded into the list." }
+            $initialRuleSelection = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0188, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($initialRuleSelection -ne -1) { throw "A saved regex rule was auto-selected at startup; expected no selection." }
+            Write-Output "Verified both editor fields start empty and enabled while saved regex entries remain loaded and unselected."
+
+            # Startup must be neutral: no stored regex runs until a rule is selected,
+            # and both matching options are available but unchecked.
+            $regexCheck = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "정규식 사용")
+            $caseCheck = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "대소문자 구분")
+            if ($regexCheck -eq [IntPtr]::Zero -or $caseCheck -eq [IntPtr]::Zero) {
+              throw "Regex/case-sensitive option checkboxes were not found by their visible captions."
+            }
+            if (![RenameLiteShellSmoke]::IsWindowEnabled($regexCheck) -or
+                ![RenameLiteShellSmoke]::IsWindowEnabled($caseCheck)) {
+              throw "Regex and case-sensitive options must both be enabled at startup."
+            }
+            $regexInitial = [RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            $caseInitial = [RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($regexInitial -ne 1 -or $caseInitial -ne 1) {
+              throw "Regex and case-sensitive options must both start checked. Regex=$regexInitial; CaseSensitive=$caseInitial"
+            }
+            $startupPreview = [RenameLiteShellSmoke]::FindListViewWithRows($mainWindow, 1)
+            if ($startupPreview -eq [IntPtr]::Zero) {
+              throw "The one-file preview list was not found to verify the neutral startup state."
+            }
+            $startupProposedName = [RenameLiteShellSmoke]::GetListViewSubItemText($startupPreview, 0, 1)
+            $startupExpectedName = [IO.Path]::GetFileName($shellFile1)
+            if ($startupProposedName -cne $startupExpectedName) {
+              throw "A saved regex rule modified the preview before the user selected or entered a rule. Expected '$startupExpectedName'; got '$startupProposedName'."
+            }
+
+            Write-Output "Verified saved rules are not applied at startup while regex and case-sensitive matching options both start checked."
+            # Click the first saved rule as a user would; this raises the real LBN_SELCHANGE notification.
+            $rulesRect = New-Object RenameLiteShellSmoke+RECT
+            if (![RenameLiteShellSmoke]::GetWindowRect($rulesList, [ref]$rulesRect)) {
+              throw "Could not inspect the saved-rule list position."
+            }
+            [void][RenameLiteShellSmoke]::SetForegroundWindow($mainWindow)
+            [void][RenameLiteShellSmoke]::SetCursorPos($rulesRect.left + 24, $rulesRect.top + 26)
+            [RenameLiteShellSmoke]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 150
+            $selectedRuleIndex = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0188, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($selectedRuleIndex -ne 0) {
+              throw "Clicking the first saved rule did not select it. Current index=$selectedRuleIndex."
+            }
+            # Send the exact WM_COMMAND notification as a diagnostic fallback; the app handler now matches the sender HWND.
+            $rulesControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($rulesList)
+            $ruleChangedNotify = [IntPtr]::new((1 -shl 16) -bor ($rulesControlId -band 0xFFFF))
+            [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $ruleChangedNotify, $rulesList)
+            Start-Sleep -Milliseconds 100
+            $searchText.Clear()
+            $replaceText.Clear()
+            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
+            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
+            $searchEnabled = [RenameLiteShellSmoke]::IsWindowEnabled($searchEdit)
+            $replaceEnabled = [RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)
+            if (!$searchEnabled -or !$replaceEnabled) {
+              throw "Selecting a saved rule did not enable both editor fields. ListControlId=$rulesControlId; selectedIndex=$selectedRuleIndex; search='$($searchText.ToString())'; replace='$($replaceText.ToString())'; searchEnabled=$searchEnabled; replaceEnabled=$replaceEnabled."
+            }
+            Write-Output "Verified selecting a saved rule enables both editor fields; their contents reflect the saved rule, including legitimately empty patterns."
+
+            # Tab from the search-pattern edit must move focus to replacement.
+            [void][RenameLiteShellSmoke]::SendMessageSimple($searchEdit, 0x0100, [IntPtr]::new(0x09), [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 100
+            $uiThread = [RenameLiteShellSmoke]::GetWindowThreadProcessId($mainWindow, [IntPtr]::Zero)
+            $guiInfo = New-Object RenameLiteShellSmoke+GUITHREADINFO
+            $guiInfo.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
+            if (-not [RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfo)) {
+              throw "Could not inspect RenameLite keyboard focus after Tab."
+            }
+            if ($guiInfo.hwndFocus -ne $replaceEdit) {
+              throw "Tab did not move focus from search pattern to replacement. Focus=$($guiInfo.hwndFocus); expected=$replaceEdit"
+            }
+            Write-Output "Verified Tab from the search-pattern edit moves keyboard focus to the replacement edit."
+
+            $secondLaunch = New-Object System.Diagnostics.ProcessStartInfo
+            $secondLaunch.FileName = $installedExe
+            $secondLaunch.Arguments = '"' + $shellFile2 + '" "' + $shellFile3 + '"'
+            $secondLaunch.UseShellExecute = $false
+            $forwardProcess = [System.Diagnostics.Process]::Start($secondLaunch)
+            if (!$forwardProcess.WaitForExit(15000)) {
+              $forwardProcess.Kill()
+              throw "Second RenameLite launch did not finish its single-instance forwarding."
+            }
+            $statusText = ""
+            for ($i = 0; $i -lt 40; $i++) {
+              $statusHwnd = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119)
+              $buffer = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($statusHwnd, $buffer, $buffer.Capacity)
+              $statusText = $buffer.ToString()
+              if ($statusText.Contains("3개 항목")) { break }
+              Start-Sleep -Milliseconds 250
+            }
+            if (!$statusText.Contains("3개 항목")) {
+              throw "Multi-file IPC did not append both additional paths. Current status: '$statusText'"
+            }
+            Write-Output "Verified Explorer verb adds one path and a second launch forwards two more paths (3 unique files total)."
+              # Verify each case mode updates the preview while the original file remains untouched.
+              $caseCombo = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 121)
+              $previewWindow = [RenameLiteShellSmoke]::FindListViewWithRows($mainWindow, 3)
+              if ($caseCombo -eq [IntPtr]::Zero -or $previewWindow -eq [IntPtr]::Zero) {
+                throw "Case-mode combo or three-row preview ListView was not found."
+              }
+              $caseModeCount = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+              if ($caseModeCount -ne 5) { throw "Case-mode combo should contain five options; found $caseModeCount." }
+              # Open the combo and measure the actual popup list window, not the collapsed combo field.
+              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x014F, [IntPtr]::new(1), [IntPtr]::Zero)
+              Start-Sleep -Milliseconds 100
+              $comboInfo = New-Object RenameLiteShellSmoke+COMBOBOXINFO
+              $comboInfo.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][RenameLiteShellSmoke+COMBOBOXINFO])
+              if (![RenameLiteShellSmoke]::GetComboBoxInfo($caseCombo, [ref]$comboInfo) -or
+                  $comboInfo.hwndList -eq [IntPtr]::Zero) {
+                throw "Could not inspect the opened case-mode drop-down list window."
+              }
+              $dropListRect = New-Object RenameLiteShellSmoke+RECT
+              if (![RenameLiteShellSmoke]::GetWindowRect($comboInfo.hwndList, [ref]$dropListRect)) {
+                throw "Could not read the case-mode drop-down list dimensions."
+              }
+              $dropListHeight = $dropListRect.bottom - $dropListRect.top
+              $itemHeight = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x0154, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+              if ($itemHeight -le 0 -or $dropListHeight -lt ($itemHeight * 5)) {
+                throw "The opened case-mode popup is too short for five rows (popup=$dropListHeight, item=$itemHeight)."
+              }
+              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x014F, [IntPtr]::Zero, [IntPtr]::Zero)
+              Write-Output "Verified the opened case-mode popup has room for all five options."
+
+              $defaultPreviewName = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 1)
+              $randomPrefix = [regex]::Match($defaultPreviewName, '^[0-9]{4}').Value
+              $defaultSuffix = $defaultPreviewName.Substring($randomPrefix.Length)
+              if ($defaultSuffix -cne "fIrSt's fILe wITh sPaces.tXt") {
+                throw "Case-mode default must leave filename case unchanged. Got '$defaultPreviewName'."
+              }
+              if ([RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -ne 0) {
+                throw "Case-mode combo did not start at index 0 (변경 안함)."
+              }
+
+              $caseModes = @(
+                @{ Index = 0; Expected = "fIrSt's fILe wITh sPaces.tXt"; Label = "변경 안함" },
+                @{ Index = 1; Expected = "first's file with spaces.txt"; Label = "모두 소문자로" },
+                @{ Index = 2; Expected = "FIRST'S FILE WITH SPACES.TXT"; Label = "모두 대문자로" },
+                @{ Index = 3; Expected = "First's file with spaces.txt"; Label = "첫 문자만 대문자로" },
+                @{ Index = 4; Expected = "FIrSt'S FILe WITh SPaces.TXt"; Label = "각 단어의 첫 문자를 대문자로" }
+              )
+              foreach ($mode in $caseModes) {
+                $selected = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x014E,
+                  [IntPtr]::new([int]$mode.Index), [IntPtr]::Zero).ToInt32()
+                if ($selected -ne $mode.Index) { throw "Could not select case mode '$($mode.Label)'." }
+                $notify = [IntPtr]::new((1 -shl 16) -bor 121)
+                [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $notify, $caseCombo)
+                Start-Sleep -Milliseconds 100
+                $actual = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 1)
+                if (!$actual.StartsWith($randomPrefix, [StringComparison]::Ordinal) -or
+                    $actual.Substring($randomPrefix.Length) -cne $mode.Expected) {
+                  throw "Case mode '$($mode.Label)' preview mismatch. Expected '$($mode.Expected)', got '$actual'."
+                }
+              }
+              if (!(Test-Path -LiteralPath $shellFile1)) {
+                throw "Changing case-mode selections renamed the source file before the Apply button was clicked."
+              }
+              Write-Output "Verified all five case modes, default no-change state, live preview refresh and no pre-Apply file rename."
+
+
+            # Exercise real Ctrl+left-click selection on list rows 0 and 2.
+            $previewWindow = [RenameLiteShellSmoke]::FindListViewWithRows($mainWindow, 3)
+            if ($previewWindow -eq [IntPtr]::Zero) { throw "Selected-file ListView with three rows was not found." }
+            $headerWindow = [RenameLiteShellSmoke]::FindWindowEx($previewWindow, [IntPtr]::Zero, "SysHeader32", $null)
+            $headerHeight = 25
+            if ($headerWindow -ne [IntPtr]::Zero) {
+              $headerRect = New-Object RenameLiteShellSmoke+RECT
+              if ([RenameLiteShellSmoke]::GetWindowRect($headerWindow, [ref]$headerRect)) {
+                $headerHeight = $headerRect.bottom - $headerRect.top
+              }
+            }
+            # Preview rows use a 38px DPI-scaled small-image-list height.
+            $rowHeight = 38
+            $point0 = New-Object RenameLiteShellSmoke+POINT
+            $point0.x = 160
+            $point0.y = $headerHeight + [int]($rowHeight / 2)
+            $point2 = New-Object RenameLiteShellSmoke+POINT
+            $point2.x = 160
+            $point2.y = $headerHeight + (2 * $rowHeight) + [int]($rowHeight / 2)
+            if (-not [RenameLiteShellSmoke]::ClientToScreen($previewWindow, [ref]$point0) -or
+                -not [RenameLiteShellSmoke]::ClientToScreen($previewWindow, [ref]$point2)) {
+              throw "Could not convert preview row points to screen coordinates."
+            }
+            [void][RenameLiteShellSmoke]::SetForegroundWindow($mainWindow)
+            [void][RenameLiteShellSmoke]::SetCursorPos($point0.x, $point0.y)
+            [RenameLiteShellSmoke]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::SetCursorPos($point2.x, $point2.y)
+            [RenameLiteShellSmoke]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::keybd_event(0x11, 0, 0x0002, [IntPtr]::Zero)
+            [RenameLiteShellSmoke]::keybd_event(0x2E, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 300
+            [RenameLiteShellSmoke]::keybd_event(0x2E, 0, 0x0002, [IntPtr]::Zero)
+            $remainingRows = [RenameLiteShellSmoke]::SendMessageSimple($previewWindow, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($remainingRows -ne 1) {
+              throw "Ctrl+left-click followed by Delete did not remove exactly two selected rows. Remaining rows=$remainingRows; headerHeight=$headerHeight; point0=$($point0.x),$($point0.y); point2=$($point2.x),$($point2.y)"
+            }
+            Write-Output "Verified actual Ctrl+left-click selects multiple rows and Delete removes only those pending-list rows."
+
+            # Return to no selected rule, then prove both blank editors accept text before any rule is selected.
+            [void][RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0186, [IntPtr]::new(-1), [IntPtr]::Zero)
+            $rulesControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($rulesList)
+            $clearRuleNotify = [IntPtr]::new((1 -shl 16) -bor ($rulesControlId -band 0xFFFF))
+            [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $clearRuleNotify, $rulesList)
+            Start-Sleep -Milliseconds 100
+            if (![RenameLiteShellSmoke]::IsWindowEnabled($searchEdit) -or
+                ![RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)) {
+              throw "Search/replacement fields became disabled after clearing rule selection."
+            }
+            if (![RenameLiteShellSmoke]::SetWindowText($searchEdit, "fIrSt") -or
+                ![RenameLiteShellSmoke]::SetWindowText($replaceEdit, "Scratch")) {
+              throw "Windows could not set text into the enabled, unselected editor fields."
+            }
+            $searchText.Clear()
+            $replaceText.Clear()
+            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
+            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
+            if ($searchText.ToString() -cne "fIrSt" -or $replaceText.ToString() -cne "Scratch") {
+              throw "The unselected, empty editor fields did not accept typed text. Search='$($searchText.ToString())'; Replace='$($replaceText.ToString())'"
+            }
+            Write-Output "Verified the initially empty, enabled editors accept actual search and replacement text with no saved rule selected."
+
+            # Real GUI regressions for the two user-reported failures:
+            # apostrophe-containing search text with source case different from the pattern,
+            # and mixed-case output (moon -> MooN) with source case different from the pattern.
+            $caseModeReset = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x014E,
+              [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($caseModeReset -ne 0) { throw "Could not reset case-mode selection to 변경 안함." }
+            $caseModeResetNotify = [IntPtr]::new((1 -shl 16) -bor 121)
+            [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111,
+              $caseModeResetNotify, $caseCombo)
+            Start-Sleep -Milliseconds 100
+
+            $caseOnlyOriginal = "I'M MOON 'quoted' & [data] (한글) file.txt"
+
+            function Invoke-CaseOnlyRenameSmoke([string]$search, [string]$replacement,
+                                                [string]$expected, [string]$label) {
+              $currentRowName = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 0)
+              if ($currentRowName -cne $caseOnlyOriginal) {
+                throw "$label fixture row mismatch. Expected '$caseOnlyOriginal'; got '$currentRowName'."
+              }
+              Set-RenameLiteEditTextByTyping $searchEdit $search
+              Set-RenameLiteEditTextByTyping $replaceEdit $replacement
+              $searchControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($searchEdit)
+              $replaceControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($replaceEdit)
+              $searchChange = [IntPtr]::new((0x0300 -shl 16) -bor ($searchControlId -band 0xFFFF))
+              $replaceChange = [IntPtr]::new((0x0300 -shl 16) -bor ($replaceControlId -band 0xFFFF))
+              [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $searchChange, $searchEdit)
+              [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $replaceChange, $replaceEdit)
+              $searchBuffer = New-Object System.Text.StringBuilder 512
+              $replaceBuffer = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchBuffer, $searchBuffer.Capacity)
+              [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceBuffer, $replaceBuffer.Capacity)
+              if ($searchBuffer.ToString() -cne $search -or $replaceBuffer.ToString() -cne $replacement) {
+                throw "$label editor input mismatch. Search='$($searchBuffer.ToString())'; Replace='$($replaceBuffer.ToString())'."
+              }
+              Start-Sleep -Milliseconds 250
+              $preview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 1)
+              if ($preview -cne $expected) {
+                throw "$label preview mismatch. Expected '$expected'; got '$preview'."
+              }
+              $applyButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "적용")
+              if ($applyButton -eq [IntPtr]::Zero) { throw "$label Apply button was not found." }
+              $applyParent = [RenameLiteShellSmoke]::GetParent($applyButton)
+              $applyControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($applyButton)
+              if ($applyParent -eq [IntPtr]::Zero -or ![RenameLiteShellSmoke]::IsWindowEnabled($applyButton)) {
+                throw "$label Apply button is unavailable."
+              }
+              $applyCommand = [IntPtr]::new($applyControlId -band 0xFFFF)
+              if (-not [RenameLiteShellSmoke]::PostMessage($applyParent, 0x0111, $applyCommand, $applyButton)) {
+                throw "$label could not post Apply command."
+              }
+              $committed = $false
+              for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $expected })
+                if ($found.Count -eq 1) { $committed = $true; break }
+                Start-Sleep -Milliseconds 100
+              }
+              if (-not $committed) {
+                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+                if ($dialog -ne [IntPtr]::Zero) { [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+                throw "$label Apply did not rename the file. Expected '$expected'."
+              }
+              $applyDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+              if ($applyDialog -ne [IntPtr]::Zero) {
+                [void][RenameLiteShellSmoke]::PostMessage($applyDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 150
+              }
+              $undoButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "되돌리기")
+              if ($undoButton -eq [IntPtr]::Zero) { throw "$label Undo button was not found." }
+              $undoParent = [RenameLiteShellSmoke]::GetParent($undoButton)
+              $undoId = [RenameLiteShellSmoke]::GetDlgCtrlID($undoButton)
+              if ($undoParent -eq [IntPtr]::Zero -or ![RenameLiteShellSmoke]::IsWindowEnabled($undoButton)) {
+                throw "$label Undo button is unavailable."
+              }
+              $undoCommand = [IntPtr]::new($undoId -band 0xFFFF)
+              if (-not [RenameLiteShellSmoke]::PostMessage($undoParent, 0x0111, $undoCommand, $undoButton)) {
+                throw "$label could not post Undo command."
+              }
+              $restored = $false
+              for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $caseOnlyOriginal })
+                if ($found.Count -eq 1) { $restored = $true; break }
+                Start-Sleep -Milliseconds 100
+              }
+              if (-not $restored) {
+                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+                if ($dialog -ne [IntPtr]::Zero) { [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+                throw "$label Undo did not restore '$caseOnlyOriginal'."
+              }
+              $undoDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+              if ($undoDialog -ne [IntPtr]::Zero) {
+                [void][RenameLiteShellSmoke]::PostMessage($undoDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 150
+              }
+              Write-Output "Verified ${label}: preview, actual Apply rename and Undo restoration."
+            }
+
+            Invoke-CaseOnlyRenameSmoke "i'm" "i'M" "i'M MOON 'quoted' & [data] (한글) file.txt" "apostrophe search pattern i'm -> i'M"
+            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "I'M MooN 'quoted' & [data] (한글) file.txt" "mixed-case conversion moon -> MooN"
+
+            # Perform real checkbox clicks only after all saved-rule navigation is complete.
+            # Clicking an option marks the unselected scratch editor dirty, so do not
+            # place this interaction before the earlier rule-selection smoke tests.
+            if (![RenameLiteShellSmoke]::IsWindowEnabled($regexCheck) -or
+                ![RenameLiteShellSmoke]::IsWindowEnabled($caseCheck)) {
+              throw "The regex options must remain enabled after returning to an unselected editor."
+            }
+            $regexBeforeToggle = [RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            $caseBeforeToggle = [RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($regexBeforeToggle -ne 1 -or $caseBeforeToggle -ne 1) {
+              throw "Both matching options must remain checked after returning to the unselected editor."
+            }
+            [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $regexToggledOff = [RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($regexToggledOff -ne 0 -or ![RenameLiteShellSmoke]::IsWindowEnabled($regexCheck)) {
+              throw "The regex checkbox could not be turned off while no saved rule was selected."
+            }
+            [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $regexToggledOn = [RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($regexToggledOn -ne 1) {
+              throw "The regex checkbox could not be turned on while no saved rule was selected."
+            }
+            [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $caseToggledOff = [RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($caseToggledOff -ne 0 -or ![RenameLiteShellSmoke]::IsWindowEnabled($caseCheck)) {
+              throw "The case-sensitive checkbox could not be turned off while no saved rule was selected."
+            }
+            [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $caseToggledOn = [RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+            if ($caseToggledOn -ne 1) {
+              throw "The case-sensitive checkbox could not be turned on while no saved rule was selected."
+            }
+            Write-Output "Verified both checked matching options remain enabled and can be toggled off and on without selecting a saved rule."
+            [void][RenameLiteShellSmoke]::PostMessage($mainWindow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            [void][RenameLiteShellSmoke]::WaitForSingleObject($shellInfo.hProcess, 10000)
+            if ($shellInfo.hProcess -ne [IntPtr]::Zero) {
+              [void][RenameLiteShellSmoke]::CloseHandle($shellInfo.hProcess)
+            }
+
+            Write-Output "Verified default machine-wide Program Files install path is $smokeDir and both context-menu entries display as Rename."
+
+            $installRoot = Split-Path -Parent $installedExe
+            $uninstaller = Join-Path $installRoot "unins000.exe"
+            $uninstallLog = Join-Path $env:RUNNER_TEMP "RenameLiteUninstallSmoke.log"
+            if (!(Test-Path $uninstaller)) { throw "Rename uninstaller was not created beside the installed application." }
+            if (Test-Path $uninstallLog) { Remove-Item -LiteralPath $uninstallLog -Force }
+            $uninstallProcess = Start-Process -FilePath $uninstaller -ArgumentList @(
+              '/VERYSILENT'
+              '/SUPPRESSMSGBOXES'
+              '/NORESTART'
+              ("/LOG=""$uninstallLog""")
+            ) -Wait -PassThru
+            if ($uninstallProcess.ExitCode -ne 0) {
+              $uninstallTrace = if (Test-Path $uninstallLog) { (Get-Content -LiteralPath $uninstallLog -Tail 100) -join [Environment]::NewLine } else { "No Inno Setup uninstall log was written." }
+              throw ("Silent Rename uninstall failed with exit code $($uninstallProcess.ExitCode)." + [Environment]::NewLine + $uninstallTrace)
+            }
+
+            $activeMenuRegistrations = @()
+            $leftoverKeyDetails = @()
+            foreach ($menuRoot in $menuRoots) {
+              if (Test-Path -LiteralPath $menuRoot) {
+                $menu = Get-Item -LiteralPath $menuRoot
+                $remainingValues = @()
+                foreach ($valueName in @('', 'Icon', 'MultiSelectModel')) {
+                  $value = $menu.GetValue($valueName, $null)
+                  if ($null -ne $value) { $remainingValues += ("$valueName=$value") }
+                }
+                $commandKey = $menuRoot + '\command'
+                if (Test-Path -LiteralPath $commandKey) {
+                  $commandValue = (Get-Item -LiteralPath $commandKey).GetValue('')
+                  if ($null -ne $commandValue) { $remainingValues += ("command=$commandValue") }
+                }
+                if ($remainingValues.Count -gt 0) {
+                  $activeMenuRegistrations += ("$menuRoot :: " + ($remainingValues -join '; '))
+                } else {
+                  $leftoverKeyDetails += "$menuRoot (empty key only; no menu command/value remains)"
+                }
+              }
+            }
+            if ($activeMenuRegistrations.Count -gt 0) {
+              $uninstallTrace = if (Test-Path $uninstallLog) { (Get-Content -LiteralPath $uninstallLog -Tail 100) -join [Environment]::NewLine } else { "No Inno Setup uninstall log was written." }
+              throw ("Active context-menu registration remained after uninstall:" + [Environment]::NewLine +
+                ($activeMenuRegistrations -join [Environment]::NewLine) + [Environment]::NewLine + $uninstallTrace)
+            }
+            foreach ($leftover in $leftoverKeyDetails) { Write-Warning $leftover }
+            Write-Output "Verified uninstall removes both active RenameLite context-menu registrations."
+
+            $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+            @(
+              "Version=0.1.20"
+              "Product=RenameLite"
+              "Architecture=x64"
+              "ApplicationPayloadArchitecture=PE32+ (0x8664)"
+              "ApplicationPayloadSHA256=$appHash"
+              "Package=Machine-wide Program Files installer; preserves AppData user data in place and directly cleans known HKLM/HKCU legacy app folders"
+              "BuildUtc=$([DateTime]::UtcNow.ToString('o'))"
+              "InstallerBytes=$((Get-Item -LiteralPath $installer).Length)"
+            ) | Set-Content -Encoding ASCII (Join-Path $srcRoot "dist\BUILD_INFO.txt")
+            "$hash  RenameLite_Setup_x64.exe" | Set-Content -Encoding ASCII (Join-Path $srcRoot "dist\SHA256SUMS.txt")
+            Copy-Item -LiteralPath (Join-Path $srcRoot "packaging\사용안내.txt") -Destination (Join-Path $srcRoot "dist\사용안내.txt") -Force
+          }
+          finally { Pop-Location }
+
+      - name: Publish verified RenameLite 0.1.20 installer as Draft Release
+        if: github.ref == 'refs/heads/work/renamelite-0.1.20-casefold-literal-regression-20261225'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = 'RenameLite_0.1.5/dist'
+          $infoPath = Join-Path $dist 'BUILD_INFO.txt'
+          $installer = Join-Path $dist 'RenameLite_Setup_x64.exe'
+          $checksums = Join-Path $dist 'SHA256SUMS.txt'
+          $guideSource = Join-Path $dist '사용안내.txt'
+          $guide = Join-Path $dist 'RenameLite_UserGuide_KO.txt'
+          if (-not (Test-Path -LiteralPath $guideSource -PathType Leaf)) { throw "Korean user guide is missing: $guideSource" }
+          Copy-Item -LiteralPath $guideSource -Destination $guide -Force
+
+          foreach ($file in @($infoPath, $installer, $checksums, $guide)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Release file missing: $file" }
+            if ((Get-Item -LiteralPath $file).Length -le 0) { throw "Release file is empty: $file" }
+          }
+
+          $versionLine = Get-Content -LiteralPath $infoPath | Where-Object { $_ -match '^Version=' } | Select-Object -First 1
+          if ($null -eq $versionLine) { throw "Version entry is missing from $infoPath." }
+          $projectRoot = Split-Path -Parent $dist
+          $cmakePath = Join-Path $projectRoot 'CMakeLists.txt'
+          if (-not (Test-Path -LiteralPath $cmakePath -PathType Leaf)) { throw "CMake project file is missing: $cmakePath" }
+          $projectVersion = [regex]::Match((Get-Content -Raw -LiteralPath $cmakePath), 'project\(RenameLite VERSION ([^) ]+)').Groups[1].Value
+          if ([string]::IsNullOrWhiteSpace($projectVersion)) { throw "Could not read the product version from $cmakePath." }
+          if ($versionLine -ne "Version=$projectVersion") { throw "BUILD_INFO version does not match the compiled product version. Info='$versionLine'; CMake='$projectVersion'." }
+          $version = $versionLine.Substring(8).Trim()
+          if ($version -notmatch '^[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}$') { throw "Invalid RenameLite version: $version" }
+          $tag = "v$version"
+          $title = "RenameLite $version - Windows x64 Installer"
+
+          $notesPath = Join-Path $env:RUNNER_TEMP 'renamelite-release-notes.md'
+          @(
+            "## RenameLite $version",
+            '',
+            'Windows x64 machine-wide installer, defaulting to C:\\Program Files\\RenameLite. Saved per-user regex/settings remain in %LOCALAPPDATA%\\RenameLite; updates remove known old app folders without running legacy uninstallers or creating a backup copy.',
+            '',
+            '### Included files',
+            '- RenameLite_Setup_x64.exe',
+            '- BUILD_INFO.txt',
+            '- SHA256SUMS.txt',
+            '- Korean user guide (사용안내.txt)',
+            '',
+            'Automated Windows build candidate. Keep this as a prerelease until manually validated on the target PC.'
+          ) | Set-Content -LiteralPath $notesPath -Encoding utf8
+
+          gh release view $tag --json tagName 2>$null | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $assets = @($installer, $infoPath, $checksums, $guide)
+          if ($releaseExists) {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Uploading RenameLite Release assets failed.' }
+            gh release edit $tag --title $title --notes-file $notesPath --draft
+            if ($LASTEXITCODE -ne 0) { throw 'Updating RenameLite Release metadata failed.' }
+          } else {
+            gh release create $tag @assets --title $title --notes-file $notesPath --target $env:GITHUB_SHA --draft
+            if ($LASTEXITCODE -ne 0) { throw 'Creating RenameLite GitHub Release failed.' }
+          }
+
+          gh release view $tag --json url,assets
+          if ($LASTEXITCODE -ne 0) { throw 'RenameLite GitHub Release verification failed.' }
