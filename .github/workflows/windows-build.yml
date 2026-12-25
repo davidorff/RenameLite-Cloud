@@ -668,18 +668,29 @@ jobs:
 
             function Set-RenameLiteEditText([IntPtr]$edit, [string]$value) {
               if ($edit -eq [IntPtr]::Zero) { throw "Cannot set text on a null RenameLite edit control." }
-              # Use the native Unicode edit-control API instead of synthesizing keystrokes.
-              # The previous keybd_event path could lose focus between sequential GUI checks,
-              # leaving the previous field values untouched on the hosted Windows runner.
-              if (![RenameLiteShellSmoke]::SetWindowText($edit, $value)) {
-                throw "WM_SETTEXT failed for a RenameLite edit control."
+              $parent = [RenameLiteShellSmoke]::GetParent($edit)
+              if ($parent -eq [IntPtr]::Zero) { throw "RenameLite edit control has no parent window." }
+
+              # Use native edit messages: EM_REPLACESEL causes the real EDIT control
+              # to emit EN_CHANGE to its parent, unlike WM_SETTEXT plus a fabricated
+              # WM_COMMAND notification. This exercises the same update path as typing.
+              [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x00B1,
+                [IntPtr]::Zero, [IntPtr]::new(-1))
+              $valuePointer = [Runtime.InteropServices.Marshal]::StringToHGlobalUni($value)
+              try {
+                [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x00C2,
+                  [IntPtr]::new(1), $valuePointer)
               }
+              finally {
+                [Runtime.InteropServices.Marshal]::FreeHGlobal($valuePointer)
+              }
+
               $actual = New-Object System.Text.StringBuilder 512
               [void][RenameLiteShellSmoke]::GetWindowText($edit, $actual, $actual.Capacity)
               if ($actual.ToString() -cne $value) {
                 throw "RenameLite edit control did not retain the requested Unicode text. Expected='$value'; Actual='$($actual.ToString())'."
               }
-              Write-Output "Verified exact Unicode edit-control text: '$value'."
+              Write-Output "Verified exact Unicode edit-control text and native EN_CHANGE path: '$value'."
             }
 
             function Wait-RenameLiteApplyDialog() {
@@ -1030,18 +1041,18 @@ jobs:
               }
               Set-RenameLiteEditText $searchEdit $search
               Set-RenameLiteEditText $replaceEdit $replacement
-              $searchControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($searchEdit)
-              $replaceControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($replaceEdit)
-              $searchChange = [IntPtr]::new((0x0300 -shl 16) -bor ($searchControlId -band 0xFFFF))
-              $replaceChange = [IntPtr]::new((0x0300 -shl 16) -bor ($replaceControlId -band 0xFFFF))
-              [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $searchChange, $searchEdit)
-              [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $replaceChange, $replaceEdit)
               $searchBuffer = New-Object System.Text.StringBuilder 512
               $replaceBuffer = New-Object System.Text.StringBuilder 512
               [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchBuffer, $searchBuffer.Capacity)
               [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceBuffer, $replaceBuffer.Capacity)
               if ($searchBuffer.ToString() -cne $search -or $replaceBuffer.ToString() -cne $replacement) {
                 throw "$label editor input mismatch. Search='$($searchBuffer.ToString())'; Replace='$($replaceBuffer.ToString())'."
+              }
+              $statusHwnd = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119)
+              $statusBuffer = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($statusHwnd, $statusBuffer, $statusBuffer.Capacity)
+              if (!$statusBuffer.ToString().Contains("새 규칙 입력 중")) {
+                throw "$label native edit change did not activate the unselected scratch rule. Status='$($statusBuffer.ToString())'."
               }
               Start-Sleep -Milliseconds 250
               $preview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 1)
