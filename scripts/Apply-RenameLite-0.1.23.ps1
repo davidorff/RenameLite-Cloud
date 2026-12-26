@@ -22,8 +22,9 @@ $newMessage='MessageBoxW(g.window,(std::wstring(L"RenameLite 0.1.23\r\n")+std::t
 $win=Replace-LiteralOnce $win $oldMessage $newMessage "versioned and truthful Apply completion dialog"
 
 # Fail closed when a future patch accidentally reverts the runtime confirmation text.
-if(!$win.Contains('L"RenameLite 0.1.23\r\n"') -or
-   !$win.Contains('L"요청한 대소문자가 디스크에 기록된 것을 확인했습니다.')) {
+if(!$win.Contains('RenameLite 0.1.23') -or
+   !$win.Contains('요청한 대소문자가 디스크에 기록된 것을 확인했습니다.') -or
+   !$win.Contains('완료 - RenameLite 0.1.23')) {
     throw "The 0.1.23 build marker and exact-case confirmation are missing from the Apply success dialog."
 }
 Write-Text $winPath $win
