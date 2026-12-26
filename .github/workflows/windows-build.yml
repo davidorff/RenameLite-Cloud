@@ -1,11 +1,28 @@
 name: RenameLite Windows x64 Setup Build
 
 on:
-  # Cloud builds are started manually to conserve the shared Actions minutes.
+  # Build automatically only when application, packaging, or test inputs reach main.
+  # Intermediate work-branch commits do not consume Actions minutes.
+  push:
+    branches:
+      - main
+    paths:
+      - 'source/**'
+      - 'scripts/**'
+      - 'packaging/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'README.md'
+      - 'CHANGELOG*'
+  # Keep a manual fallback for recovery and controlled rebuilds.
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: renamelite-main-build
+  cancel-in-progress: false
 
 jobs:
   build-windows-x64:
@@ -1327,7 +1344,7 @@ jobs:
           finally { Pop-Location }
 
       - name: Publish verified RenameLite 0.1.20 installer as Draft Release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
