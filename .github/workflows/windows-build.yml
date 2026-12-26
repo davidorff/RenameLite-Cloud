@@ -774,6 +774,10 @@ jobs:
               [void][RenameLiteShellSmoke]::GetWindowText($edit, $afterBuffer, $afterBuffer.Capacity)
               $afterNotify = $afterBuffer.ToString()
               Write-Output "GUI_EDIT_POST_NOTIFY hwnd=$edit id=$controlId text='$afterNotify' length=$([RenameLiteShellSmoke]::GetWindowTextLength($edit))."
+              $afterNotifyLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
+              if ($afterNotify -cne $value -or $afterNotifyLength -ne $value.Length) {
+                throw "GUI_EDIT_POST_NOTIFY_MISMATCH hwnd=$edit id=$controlId expected='$value' actual='$afterNotify' length=$afterNotifyLength."
+              }
               Write-Output "Verified Edit text plus WM_COMMAND/EN_CHANGE: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Replaced='$before' with '$value'; NotificationResult=$notifyResult."
             }
 
