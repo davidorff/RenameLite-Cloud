@@ -235,6 +235,44 @@ static void TraceRenameLiteUi(const std::wstring& message) {
     stream << '\n';
 }
 '@
+$readControlAnchor = 'std::wstring ReadControlText(HWND control) {'
+if (([regex]::Matches($winSource, [regex]::Escape($readControlAnchor))).Count -ne 1) {
+    throw "Expected exactly one ReadControlText helper for event-order tracing."
+}
+$winSource = $winSource.Replace($readControlAnchor, 'static void TraceRenameLiteUi(const std::wstring& message);' + $nl + $readControlAnchor)
+$readControlPattern = 'value.resize\(static_cast<std::size_t>\(length\)\);\s*return value;'
+$readControlReplacement = @'
+value.resize(static_cast<std::size_t>(length));
+    TraceRenameLiteUi(std::wstring(L"READ_CONTROL hwnd=") +
+        std::to_wstring(reinterpret_cast<std::uintptr_t>(control)) +
+        L" length=" + std::to_wstring(length) + L" value=[" + value + L"]");
+    return value;
+'@
+$winSource = Replace-RegexOnce $winSource $readControlPattern $readControlReplacement "trace actual Edit text read by the application"
+
+$draftReadAnchor = '    g.editorRule.replace = ReadControlText(g.replace);'
+if (([regex]::Matches($winSource, [regex]::Escape($draftReadAnchor))).Count -ne 1) {
+    throw "Expected exactly one ReadEditorDraft replacement read."
+}
+$winSource = $winSource.Replace($draftReadAnchor, $draftReadAnchor + $nl +
+    '    TraceRenameLiteUi(std::wstring(L"READ_DRAFT selectedRule=") + std::to_wstring(g.selectedRule) +' + $nl +
+    '        L" search=[" + g.editorRule.search + L"] replace=[" + g.editorRule.replace + L"] updating=" +' + $nl +
+    '        (g.updating ? L"1" : L"0"));')
+
+$showRulePattern = '(?ms)^void ShowRule\(\)\s*\{.*?^\}'
+$showRuleMatches = [regex]::Matches($winSource, $showRulePattern)
+if ($showRuleMatches.Count -ne 1) { throw "Expected exactly one ShowRule function for event-order tracing." }
+$showRule = $showRuleMatches[0].Value
+$showRule = Replace-LiteralOnce $showRule 'void ShowRule() {' ('void ShowRule() {' + $nl +
+    '    TraceRenameLiteUi(std::wstring(L"SHOW_RULE_ENTER selectedRule=") + std::to_wstring(g.selectedRule) +' + $nl +
+    '        L" updating=" + (g.updating ? L"1" : L"0"));') "trace ShowRule entry"
+$showRule = Replace-LiteralOnce $showRule '    g.updating = false;' ('    g.updating = false;' + $nl +
+    '    TraceRenameLiteUi(std::wstring(L"SHOW_RULE_EXIT selectedRule=") + std::to_wstring(g.selectedRule) +' + $nl +
+    '        L" search=[" + ReadControlText(g.search) + L"] replace=[" + ReadControlText(g.replace) + L"] updating=" +' + $nl +
+    '        (g.updating ? L"1" : L"0"));') "trace ShowRule exit"
+$winSource = $winSource.Substring(0, $showRuleMatches[0].Index) + $showRule +
+    $winSource.Substring($showRuleMatches[0].Index + $showRuleMatches[0].Length)
+
 $markAnchor = 'void MarkEditorDirty() {'
 if (([regex]::Matches($winSource, [regex]::Escape($markAnchor))).Count -ne 1) {
     throw "Expected exactly one MarkEditorDirty anchor for runtime tracing."
@@ -284,9 +322,14 @@ if (([regex]::Matches($winSource, [regex]::Escape($wmCodeAnchor))).Count -ne 1) 
 $wmCodeLog = @'
     const int code = HIWORD(wp);
     TraceRenameLiteUi(std::wstring(L"WM_COMMAND id=") + std::to_wstring(id) +
-        L" code=" + std::to_wstring(code) + L" updating=" + (g.updating ? L"1" : L"0") +
+        L" code=" + std::to_wstring(code) + L" sender=" + std::to_wstring(static_cast<std::uintptr_t>(lp)) +
+        L" updating=" + (g.updating ? L"1" : L"0") +
         L" searchHwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(g.search)) +
         L" replaceHwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(g.replace)));
+    if ((id == RL_ID_SEARCH || id == RL_ID_REPLACE) && code == EN_CHANGE) {
+        TraceRenameLiteUi(std::wstring(L"EDITOR_NOTIFY_PRE id=") + std::to_wstring(id) +
+            L" search=[" + ReadControlText(g.search) + L"] replace=[" + ReadControlText(g.replace) + L"]");
+    }
 '@
 $winSource = $winSource.Replace($wmCodeAnchor, $wmCodeLog.TrimEnd())
 [System.IO.File]::WriteAllText($winPath, $winSource, [System.Text.UTF8Encoding]::new($false))
@@ -295,6 +338,10 @@ Write-Output "===== RenameLite GUI editor/preview source map ====="
 $needles = @(
     "EN_CHANGE",
     "WM_COMMAND",
+    "ShowRule",
+    "ReadEditorDraft",
+    "ReadControlText",
+    "SetWindowTextW",
     "UpdatePreview",
     "editorRule.search",
     "editorRule.replace",
@@ -309,8 +356,8 @@ for ($lineIndex = 0; $lineIndex -lt $winLines.Count; $lineIndex++) {
     $line = $winLines[$lineIndex]
     foreach ($needle in $needles) {
         if ($line.Contains($needle)) {
-            $start = [Math]::Max(0, $lineIndex - 2)
-            $end = [Math]::Min($winLines.Count - 1, $lineIndex + 3)
+            $start = [Math]::Max(0, $lineIndex - 3)
+            $end = [Math]::Min($winLines.Count - 1, $lineIndex + 12)
             for ($contextIndex = $start; $contextIndex -le $end; $contextIndex++) {
                 if (!$reported.ContainsKey($contextIndex)) {
                     $reported[$contextIndex] = $true
