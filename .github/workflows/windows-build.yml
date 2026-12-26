@@ -715,7 +715,18 @@ jobs:
               $readOnly = (($style -band 0x800) -ne 0)
               $visible = [RenameLiteShellSmoke]::IsWindowVisible($edit)
               $enabled = [RenameLiteShellSmoke]::IsWindowEnabled($edit)
+              $liveEditHandles = @([RenameLiteShellSmoke]::FindAllEdits($mainWindow))
+              $uiThread = [RenameLiteShellSmoke]::GetWindowThreadProcessId($mainWindow, [IntPtr]::Zero)
+              $guiInfoBefore = New-Object RenameLiteShellSmoke+GUITHREADINFO
+              $guiInfoBefore.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
+              if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoBefore)) {
+                throw "Could not inspect RenameLite GUI focus before WM_CHAR input."
+              }
+              $focusBefore = $guiInfoBefore.hwndFocus
 
+              if ($liveEditHandles -notcontains $edit) {
+                throw "The edit HWND is no longer a descendant Edit control of the current main window. HWND=$edit; CurrentEditCount=$($liveEditHandles.Count)."
+              }
               if ($className.ToString() -ne "Edit" -or $parent -eq [IntPtr]::Zero -or
                   $ownerPid -ne $launchedPid -or !$visible -or !$enabled -or $readOnly) {
                 throw "Edit HWND validation failed: HWND=$edit; Class='$($className.ToString())'; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; ExpectedPid=$launchedPid; Visible=$visible; Enabled=$enabled; ES_READONLY=$readOnly; Style=0x$($style.ToString('X')); TextLength=$beforeLength; Text='$before'."
@@ -752,7 +763,13 @@ jobs:
               if ($actual -cne $value -or $actualLength -ne $value.Length) {
                 throw "WM_CHAR edit input failed: HWND=$edit; ControlId=$controlId; Parent=$parent; Expected='$value' ($($value.Length)); Actual='$actual' ($actualLength); Selection=($selectionStart,$selectionEnd); Visible=$visible; Enabled=$enabled; Style=0x$($style.ToString('X'))."
               }
-              Write-Output "Verified native WM_CHAR input: HWND=$edit; Class=Edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Replaced='$before' with '$value'."
+              $guiInfoAfter = New-Object RenameLiteShellSmoke+GUITHREADINFO
+              $guiInfoAfter.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
+              if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoAfter)) {
+                throw "Could not inspect RenameLite GUI focus after WM_CHAR input."
+              }
+              $focusAfter = $guiInfoAfter.hwndFocus
+              Write-Output "Verified native WM_CHAR input: HWND=$edit; Class=Edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; FocusBefore=$focusBefore; FocusAfter=$focusAfter; Replaced='$before' with '$value'."
             }
 
             function Wait-RenameLiteApplyDialog() {
@@ -1131,12 +1148,22 @@ jobs:
               if ($currentRowName -cne $caseOnlyOriginal) {
                 throw "$label fixture row mismatch. Expected '$caseOnlyOriginal'; got '$currentRowName'."
               }
-              Set-RenameLiteEditText $searchEdit $search
-              Set-RenameLiteEditText $replaceEdit $replacement
+              # Re-resolve both editors for every regression case. Never reuse an HWND
+              # from the earlier rule-navigation sequence without checking that it
+              # still identifies the live search/replacement pair.
+              $liveSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+              $liveReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+              if ($liveSearchEdit -eq [IntPtr]::Zero -or $liveReplaceEdit -eq [IntPtr]::Zero -or
+                  $liveSearchEdit -eq $liveReplaceEdit) {
+                throw "$label could not re-resolve two distinct live Edit controls."
+              }
+              Write-Output "$label live editor handles: search=$liveSearchEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveSearchEdit))); replacement=$liveReplaceEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveReplaceEdit)))."
+              Set-RenameLiteEditText $liveSearchEdit $search
+              Set-RenameLiteEditText $liveReplaceEdit $replacement
               $searchBuffer = New-Object System.Text.StringBuilder 512
               $replaceBuffer = New-Object System.Text.StringBuilder 512
-              [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchBuffer, $searchBuffer.Capacity)
-              [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceBuffer, $replaceBuffer.Capacity)
+              [void][RenameLiteShellSmoke]::GetWindowText($liveSearchEdit, $searchBuffer, $searchBuffer.Capacity)
+              [void][RenameLiteShellSmoke]::GetWindowText($liveReplaceEdit, $replaceBuffer, $replaceBuffer.Capacity)
               if ($searchBuffer.ToString() -cne $search -or $replaceBuffer.ToString() -cne $replacement) {
                 throw "$label editor input mismatch. Search='$($searchBuffer.ToString())'; Replace='$($replaceBuffer.ToString())'."
               }
