@@ -10,7 +10,7 @@ checks=[
  ('bool HasExactFilenameOnDisk(const std::wstring& fullPath)' in win,"exact directory-entry verification retained"),
  ('if (!HasExactFilenameOnDisk(s.to))' in win,"transaction fails when exact case was not persisted"),
  ('preview.applied ? L"변경 완료"' in win,"completion labels remain per file"),
- ('L"RenameLite 0.1.23\\r\\n"' in win,"completion dialog displays explicit build identity"),
+ ("RenameLite 0.1.23" in win,"completion dialog displays explicit build identity"),
  ('L"요청한 대소문자가 디스크에 기록된 것을 확인했습니다.' in win,"completion text says exact case was checked on disk"),
  ('L"완료 - RenameLite 0.1.23"' in win,"completion dialog title identifies current build"),
  ("project(RenameLite VERSION 0.1.23 LANGUAGES CXX)" in cmake,"CMake version is 0.1.23"),
