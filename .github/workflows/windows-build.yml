@@ -245,12 +245,12 @@ jobs:
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           & ".\scripts\Apply-RenameLite-0.1.20.ps1" -SourceRoot $srcRoot
           if (-not $?) { throw "Could not apply RenameLite 0.1.20 case-folded literal conversion fix." }
-      - name: Apply RenameLite 0.1.22 real case-only rename regression fixes
+      - name: Apply RenameLite 0.1.21 real case-only rename regression fixes
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
-          & ".\scripts\Apply-RenameLite-0.1.22.ps1" -SourceRoot $srcRoot
-          if (-not $?) { throw "Could not apply RenameLite 0.1.22 real case-only rename regression fixes." }
+          & ".\scripts\Apply-RenameLite-0.1.21.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.21 real case-only rename regression fixes." }
 
       - name: Apply RenameLite 0.1.22 exact filename verification and per-file Apply status
         shell: pwsh
@@ -1475,6 +1475,7 @@ jobs:
             Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
             Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
             Invoke-CaseOnlyRenameSmoke "moon" "MOON" "i'm MOON 'quoted' & [data] (한글) file.txt" "scratch lowercase moon -> all-uppercase MOON"
+            Invoke-CaseOnlyRenameSmoke "moon" "Moon" "i'm Moon 'quoted' & [data] (한글) file.txt" "scratch lowercase moon -> title-case Moon"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
             # Clicking an option marks the unselected scratch editor dirty, so do not
