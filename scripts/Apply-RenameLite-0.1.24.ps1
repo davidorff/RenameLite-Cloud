@@ -35,26 +35,8 @@ if(!$win.Contains('#pragma comment(lib, "Shell32.lib")')) {
 # The exact 0.1.22 final-commit loop is retained. Notifications are appended
 # after every destination has passed exact-case verification, so a transaction
 # that rolls back never tells Explorer that an uncommitted rename succeeded.
-$oldCommitLoop = @'
-    for (auto& s : st) {
-        if (!MoveFileExW(s.temp.c_str(), s.to.c_str(), MOVEFILE_WRITE_THROUGH)) {
-            error = L"새 파일명 적용에 실패했습니다. 변경을 원상 복구합니다. 오류 코드: " + std::to_wstring(GetLastError());
-            for (auto& x : st) if (x.committed) MoveFileExW(x.to.c_str(), x.temp.c_str(), MOVEFILE_WRITE_THROUGH);
-            for (auto it = st.rbegin(); it != st.rend(); ++it)
-                if (fs::exists(it->temp)) MoveFileExW(it->temp.c_str(), it->from.c_str(), MOVEFILE_WRITE_THROUGH);
-            return false;
-        }
-        s.committed = true;
-        if (!HasExactFilenameOnDisk(s.to)) {
-            error = L"파일 시스템이 요청한 파일명(대소문자 포함)을 실제로 반영하지 않았습니다. 변경을 원상 복구합니다: " + s.to;
-            for (auto& x : st) if (x.committed) MoveFileExW(x.to.c_str(), x.temp.c_str(), MOVEFILE_WRITE_THROUGH);
-            for (auto it = st.rbegin(); it != st.rend(); ++it)
-                if (fs::exists(it->temp)) MoveFileExW(it->temp.c_str(), it->from.c_str(), MOVEFILE_WRITE_THROUGH);
-            return false;
-        }
-    }
-'@
-$oldCommitLoop=$oldCommitLoop.TrimEnd()
+# Insert at the sole successful return from RunMoveTransaction. This avoids
+# depending on formatting of the staged move/rollback implementation.
 $notifyBlock = @'
     // Notify Windows Explorer only after the complete transaction has committed.
     for (const auto& move : moves) {
@@ -65,8 +47,21 @@ $notifyBlock = @'
             move.to.c_str());
     }
 '@
-$newCommitLoop=$oldCommitLoop+$nl+$nl+$notifyBlock.TrimEnd()
-$win=Replace-LiteralOnce $win $oldCommitLoop $newCommitLoop "post-commit Windows Shell rename notifications"
+$transactionPattern='(?s)(bool RunMoveTransaction\([^{}]*\{.*?)(return true;)(\s*\})'
+$transactionMatches=[regex]::Matches($win,$transactionPattern)
+if($transactionMatches.Count -ne 1) {
+    throw "Expected exactly one successful return in RunMoveTransaction for the post-commit Shell notification; found $($transactionMatches.Count)."
+}
+$notificationEvaluator = {
+    param($match)
+    return $match.Groups[1].Value + $nl +
+        $notifyBlock.TrimEnd() + $nl +
+        '    ' + $match.Groups[2].Value + $match.Groups[3].Value
+}.GetNewClosure()
+$win=[regex]::new($transactionPattern).Replace(
+    $win,
+    [System.Text.RegularExpressions.MatchEvaluator]$notificationEvaluator,
+    1)
 
 # Advance the visible build marker while preserving the existing disk-verification wording.
 $oldMessage='MessageBoxW(g.window,(std::wstring(L"RenameLite 0.1.23\r\n")+std::to_wstring(moves.size())+L"개 파일의 이름을 변경했고, 요청한 대소문자가 디스크에 기록된 것을 확인했습니다.\r\n되돌리기 버튼으로 복원할 수 있습니다.").c_str(),L"완료 - RenameLite 0.1.23",MB_OK|MB_ICONINFORMATION);'
