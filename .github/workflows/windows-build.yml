@@ -1022,124 +1022,6 @@ jobs:
               if ($caseCombo -eq [IntPtr]::Zero -or $previewWindow -eq [IntPtr]::Zero) {
                 throw "Case-mode combo or three-row preview ListView was not found."
               }
-              # Regression coverage for the selected saved-rule path.
-              # 0.1.10 intentionally removed the per-rule activation checkbox and
-              # permanently enables every stored rule. Build a clean one-rule list
-              # in this disposable smoke-test profile so rule ordering cannot mask
-              # the case-only replacement being tested.
-              $removeButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "삭제")
-              $addButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "규칙 추가")
-              if ($removeButton -eq [IntPtr]::Zero -or $addButton -eq [IntPtr]::Zero) {
-                throw "Saved-rule Add/Remove buttons were not found."
-              }
-              $rulesControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($rulesList)
-              for ($remaining = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
-                    [IntPtr]::Zero, [IntPtr]::Zero).ToInt32(); $remaining -gt 0; $remaining--) {
-                $currentCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
-                  [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-                if ($currentCount -le 0) { break }
-                $currentSelection = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0188,
-                  [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-                if ($currentSelection -lt 0) {
-                  [void][RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0186,
-                    [IntPtr]::Zero, [IntPtr]::Zero)
-                  $selectNotify = [IntPtr]::new((1 -shl 16) -bor ($rulesControlId -band 0xFFFF))
-                  [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $selectNotify, $rulesList)
-                  Start-Sleep -Milliseconds 50
-                }
-                [void][RenameLiteShellSmoke]::SendMessageSimple($removeButton, 0x00F5,
-                  [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
-                Start-Sleep -Milliseconds 75
-              }
-              $remainingRules = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
-                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-              if ($remainingRules -ne 0) {
-                throw "Could not clear the disposable saved-rule list; remaining=$remainingRules."
-              }
-              [void][RenameLiteShellSmoke]::SendMessageSimple($addButton, 0x00F5,
-                [IntPtr]::Zero, [IntPtr]::Zero) # Add one new saved rule and select it.
-              Start-Sleep -Milliseconds 100
-              $oneRuleCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
-                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-              $oneRuleSelection = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0188,
-                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
-              if ($oneRuleCount -ne 1 -or $oneRuleSelection -ne 0) {
-                throw "Could not create and select exactly one saved rule. Count=$oneRuleCount; selection=$oneRuleSelection."
-              }
-              # Force the selected saved rule through checked-regex + checked-case-sensitive matching.
-              [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F1,
-                [IntPtr]::new(1), [IntPtr]::Zero)
-              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F1,
-                [IntPtr]::new(1), [IntPtr]::Zero)
-              $selectedRuleOriginal = [IO.Path]::GetFileName($shellFile2)
-              if ([RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 1, 0) -cne $selectedRuleOriginal) {
-                throw "Selected-rule test fixture was not at preview row 1."
-              }
-              function Save-RenameLiteSelectedRuleDraft {
-                $notify = [IntPtr]::new((2 -shl 16) -bor ($rulesControlId -band 0xFFFF))
-                [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $notify, $rulesList)
-                Start-Sleep -Milliseconds 100
-              }
-              function Invoke-SelectedRuleCaseOnlyRenameSmoke([string]$search, [string]$replacement,
-                                                               [string]$expected, [string]$label) {
-                $liveSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
-                $liveReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
-                Set-RenameLiteEditText $liveSearchEdit $search
-                Set-RenameLiteEditText $liveReplaceEdit $replacement
-                if ((Get-RenameLiteControlText $liveSearchEdit) -cne $search -or
-                    (Get-RenameLiteControlText $liveReplaceEdit) -cne $replacement) {
-                  throw "$label selected-rule editor text was not retained."
-                }
-                $statusText = Get-RenameLiteControlText ([RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119))
-                if (!$statusText.Contains("수정 중")) {
-                  throw "$label did not enter the selected saved-rule edit path. Status='$statusText'."
-                }
-                Start-Sleep -Milliseconds 250
-                $preview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 1, 1)
-                if ($preview -cne $expected) {
-                  throw "$label selected saved-rule preview mismatch. Expected '$expected'; got '$preview'."
-                }
-                $applyButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "적용")
-                if ($applyButton -eq [IntPtr]::Zero) { throw "$label Apply button was not found." }
-                $applyParent = [RenameLiteShellSmoke]::GetParent($applyButton)
-                $applyId = [RenameLiteShellSmoke]::GetDlgCtrlID($applyButton)
-                $applyCommand = [IntPtr]::new($applyId -band 0xFFFF)
-                [void][RenameLiteShellSmoke]::PostMessage($applyParent, 0x0111, $applyCommand, $applyButton)
-                $committed = $false
-                for ($attempt = 0; $attempt -lt 80; $attempt++) {
-                  $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $expected })
-                  if ($found.Count -eq 1) { $committed = $true; break }
-                  Start-Sleep -Milliseconds 100
-                }
-                if (!$committed) { throw "$label selected saved-rule Apply did not rename the file to '$expected'." }
-                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
-                if ($dialog -ne [IntPtr]::Zero) {
-                  [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-                  Start-Sleep -Milliseconds 100
-                }
-                $undoButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "되돌리기")
-                if ($undoButton -eq [IntPtr]::Zero) { throw "$label Undo button was not found." }
-                $undoParent = [RenameLiteShellSmoke]::GetParent($undoButton)
-                $undoId = [RenameLiteShellSmoke]::GetDlgCtrlID($undoButton)
-                $undoCommand = [IntPtr]::new($undoId -band 0xFFFF)
-                [void][RenameLiteShellSmoke]::PostMessage($undoParent, 0x0111, $undoCommand, $undoButton)
-                $restored = $false
-                for ($attempt = 0; $attempt -lt 80; $attempt++) {
-                  $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $selectedRuleOriginal })
-                  if ($found.Count -eq 1) { $restored = $true; break }
-                  Start-Sleep -Milliseconds 100
-                }
-                if (!$restored) { throw "$label selected saved-rule Undo did not restore '$selectedRuleOriginal'." }
-                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
-                if ($dialog -ne [IntPtr]::Zero) {
-                  [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-                  Start-Sleep -Milliseconds 100
-                }
-                Save-RenameLiteSelectedRuleDraft
-                Write-Output "Verified $label through a selected saved rule: preview, actual Apply and Undo."
-              }
-              Invoke-SelectedRuleCaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "saved-rule lowercase apostrophe i'm -> I'm"
-              Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> MooN"
               $caseModeCount = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
               if ($caseModeCount -ne 5) { throw "Case-mode combo should contain five options; found $caseModeCount." }
               # Open the combo and measure the actual popup list window, not the collapsed combo field.
@@ -1239,6 +1121,123 @@ jobs:
               throw "Ctrl+left-click followed by Delete did not remove exactly two selected rows. Remaining rows=$remainingRows; headerHeight=$headerHeight; point0=$($point0.x),$($point0.y); point2=$($point2.x),$($point2.y)"
             }
             Write-Output "Verified actual Ctrl+left-click selects multiple rows and Delete removes only those pending-list rows."
+
+              # Use an EXISTING preloaded saved rule rather than adding a fresh blank rule.
+              # Keep rule 0 as the target and neutralize the other disposable-profile rules
+              # with unique nonmatching patterns. This tests the stored-rule edit path without
+              # allowing unrelated transformations to mask the case-only replacement result.
+              $rulesControlId = [RenameLiteShellSmoke]::GetDlgCtrlID($rulesList)
+              $preloadedRuleCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
+                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+              if ($preloadedRuleCount -lt 1) { throw "No preloaded saved rule is available for the existing-rule regression." }
+              function Select-RenameLiteSavedRule([int]$index) {
+                $selected = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0186,
+                  [IntPtr]::new($index), [IntPtr]::Zero).ToInt32() # LB_SETCURSEL
+                if ($selected -ne $index) { throw "Could not select saved rule index $index." }
+                $notify = [IntPtr]::new((1 -shl 16) -bor ($rulesControlId -band 0xFFFF))
+                [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $notify, $rulesList)
+                Start-Sleep -Milliseconds 75
+              }
+              function Save-RenameLiteSelectedRuleDraft {
+                $notify = [IntPtr]::new((2 -shl 16) -bor ($rulesControlId -band 0xFFFF))
+                [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $notify, $rulesList)
+                Start-Sleep -Milliseconds 100
+              }
+              for ($ruleIndex = 1; $ruleIndex -lt $preloadedRuleCount; $ruleIndex++) {
+                Select-RenameLiteSavedRule $ruleIndex
+                $otherSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+                $otherReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+                $neutralPattern = "__RENAMELITE_CASE_SMOKE_NO_MATCH_RULE_" + $ruleIndex + "__"
+                Set-RenameLiteEditText $otherSearchEdit $neutralPattern
+                Set-RenameLiteEditText $otherReplaceEdit "NO_MATCH"
+                if ((Get-RenameLiteControlText $otherSearchEdit) -cne $neutralPattern -or
+                    (Get-RenameLiteControlText $otherReplaceEdit) -cne "NO_MATCH") {
+                  throw "Could not neutralize saved rule $ruleIndex for the case-only regression."
+                }
+                Save-RenameLiteSelectedRuleDraft
+              }
+              Select-RenameLiteSavedRule 0
+              $selectedRuleCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
+                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+              if ($selectedRuleCount -ne $preloadedRuleCount) {
+                throw "Existing saved-rule count changed unexpectedly. Before=$preloadedRuleCount; after=$selectedRuleCount."
+              }
+              # Force the EXISTING selected rule through checked-regex + checked-case-sensitive matching.
+              [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              $selectedRuleOriginal = [IO.Path]::GetFileName($shellFile2)
+              $selectedRulePreviewRow = 0
+              if ([RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, $selectedRulePreviewRow, 0) -cne $selectedRuleOriginal) {
+                throw "Existing saved-rule test fixture was not the remaining preview row after the multi-select test."
+              }
+              function Save-RenameLiteSelectedRuleDraft {
+                $notify = [IntPtr]::new((2 -shl 16) -bor ($rulesControlId -band 0xFFFF))
+                [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $notify, $rulesList)
+                Start-Sleep -Milliseconds 100
+              }
+              function Invoke-SelectedRuleCaseOnlyRenameSmoke([string]$search, [string]$replacement,
+                                                               [string]$expected, [string]$label) {
+                $liveSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+                $liveReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+                Set-RenameLiteEditText $liveSearchEdit $search
+                Set-RenameLiteEditText $liveReplaceEdit $replacement
+                if ((Get-RenameLiteControlText $liveSearchEdit) -cne $search -or
+                    (Get-RenameLiteControlText $liveReplaceEdit) -cne $replacement) {
+                  throw "$label selected-rule editor text was not retained."
+                }
+                $statusText = Get-RenameLiteControlText ([RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119))
+                if (!$statusText.Contains("수정 중")) {
+                  throw "$label did not enter the selected saved-rule edit path. Status='$statusText'."
+                }
+                Start-Sleep -Milliseconds 250
+                $preview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, $selectedRulePreviewRow, 1)
+                if ($preview -cne $expected) {
+                  throw "$label selected saved-rule preview mismatch. Expected '$expected'; got '$preview'."
+                }
+                $applyButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "적용")
+                if ($applyButton -eq [IntPtr]::Zero) { throw "$label Apply button was not found." }
+                $applyParent = [RenameLiteShellSmoke]::GetParent($applyButton)
+                $applyId = [RenameLiteShellSmoke]::GetDlgCtrlID($applyButton)
+                $applyCommand = [IntPtr]::new($applyId -band 0xFFFF)
+                [void][RenameLiteShellSmoke]::PostMessage($applyParent, 0x0111, $applyCommand, $applyButton)
+                $committed = $false
+                for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                  $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $expected })
+                  if ($found.Count -eq 1) { $committed = $true; break }
+                  Start-Sleep -Milliseconds 100
+                }
+                if (!$committed) { throw "$label selected saved-rule Apply did not rename the file to '$expected'." }
+                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+                if ($dialog -ne [IntPtr]::Zero) {
+                  [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                  Start-Sleep -Milliseconds 100
+                }
+                $undoButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "되돌리기")
+                if ($undoButton -eq [IntPtr]::Zero) { throw "$label Undo button was not found." }
+                $undoParent = [RenameLiteShellSmoke]::GetParent($undoButton)
+                $undoId = [RenameLiteShellSmoke]::GetDlgCtrlID($undoButton)
+                $undoCommand = [IntPtr]::new($undoId -band 0xFFFF)
+                [void][RenameLiteShellSmoke]::PostMessage($undoParent, 0x0111, $undoCommand, $undoButton)
+                $restored = $false
+                for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                  $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $selectedRuleOriginal })
+                  if ($found.Count -eq 1) { $restored = $true; break }
+                  Start-Sleep -Milliseconds 100
+                }
+                if (!$restored) { throw "$label selected saved-rule Undo did not restore '$selectedRuleOriginal'." }
+                $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+                if ($dialog -ne [IntPtr]::Zero) {
+                  [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                  Start-Sleep -Milliseconds 100
+                }
+                Save-RenameLiteSelectedRuleDraft
+                Write-Output "Verified $label through a selected saved rule: preview, actual Apply and Undo."
+              }
+              Invoke-SelectedRuleCaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "saved-rule lowercase apostrophe i'm -> I'm"
+              Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> MooN"
+
 
             # Return to no selected rule, then prove both blank editors accept text before any rule is selected.
             [void][RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x0186, [IntPtr]::new(-1), [IntPtr]::Zero)
