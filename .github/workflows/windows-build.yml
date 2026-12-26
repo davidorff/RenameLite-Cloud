@@ -245,6 +245,13 @@ jobs:
           & ".\scripts\Apply-RenameLite-0.1.20.ps1" -SourceRoot $srcRoot
           if (-not $?) { throw "Could not apply RenameLite 0.1.20 case-folded literal conversion fix." }
 
+      - name: Apply RenameLite 0.1.21 exact lowercase-source case conversion regressions
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.21.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.21 exact-source case conversion regressions." }
+
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
         run: |
@@ -816,7 +823,7 @@ jobs:
             $shellSmokeDir = Join-Path $env:RUNNER_TEMP "RenameLite Shell Smoke"
             New-Item -ItemType Directory -Path $shellSmokeDir -Force | Out-Null
             $shellFile1 = Join-Path $shellSmokeDir "fIrSt's fILe wITh sPaces.tXt"
-            $shellFile2 = Join-Path $shellSmokeDir "I'M MOON 'quoted' & [data] (한글) file.txt"
+            $shellFile2 = Join-Path $shellSmokeDir "i'm moon 'quoted' & [data] (한글) file.txt"
             $shellFile3 = Join-Path $shellSmokeDir "third file.txt"
             [IO.File]::WriteAllText($shellFile1, "one")
             [IO.File]::WriteAllText($shellFile2, "two")
@@ -1145,13 +1152,13 @@ jobs:
               $caseModeResetNotify, $caseCombo)
             Start-Sleep -Milliseconds 100
 
-            $caseOnlyOriginal = "I'M MOON 'quoted' & [data] (한글) file.txt"
+            $caseOnlyOriginal = "i'm moon 'quoted' & [data] (한글) file.txt"
 
-            function Invoke-CaseOnlyRenameSmoke([string]$search, [string]$replacement,
+            function Invoke-CaseOnlyRenameSmoke([string]$original, [string]$search, [string]$replacement,
                                                 [string]$expected, [string]$label) {
               $currentRowName = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 0)
-              if ($currentRowName -cne $caseOnlyOriginal) {
-                throw "$label fixture row mismatch. Expected '$caseOnlyOriginal'; got '$currentRowName'."
+              if ($currentRowName -cne $original) {
+                throw "$label fixture row mismatch. Expected '$original'; got '$currentRowName'."
               }
               # Re-resolve both editors for every regression case. Never reuse an HWND
               # from the earlier rule-navigation sequence without checking that it
@@ -1220,14 +1227,14 @@ jobs:
               }
               $restored = $false
               for ($attempt = 0; $attempt -lt 80; $attempt++) {
-                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $caseOnlyOriginal })
+                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $original })
                 if ($found.Count -eq 1) { $restored = $true; break }
                 Start-Sleep -Milliseconds 100
               }
               if (-not $restored) {
                 $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
                 if ($dialog -ne [IntPtr]::Zero) { [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-                throw "$label Undo did not restore '$caseOnlyOriginal'."
+                throw "$label Undo did not restore '$original'."
               }
               $undoDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
               if ($undoDialog -ne [IntPtr]::Zero) {
@@ -1237,8 +1244,8 @@ jobs:
               Write-Output "Verified ${label}: preview, actual Apply rename and Undo restoration."
             }
 
-            Invoke-CaseOnlyRenameSmoke "i'm" "i'M" "i'M MOON 'quoted' & [data] (한글) file.txt" "apostrophe search pattern i'm -> i'M"
-            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "I'M MooN 'quoted' & [data] (한글) file.txt" "mixed-case conversion moon -> MooN"
+            Invoke-CaseOnlyRenameSmoke "i'm moon 'quoted' & [data] (한글) file.txt" "i'm" "i'M" "i'M moon 'quoted' & [data] (한글) file.txt" "apostrophe search pattern i'm -> i'M"
+            Invoke-CaseOnlyRenameSmoke "i'm moon 'quoted' & [data] (한글) file.txt" "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "mixed-case conversion moon -> MooN"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
             # Clicking an option marks the unselected scratch editor dirty, so do not
