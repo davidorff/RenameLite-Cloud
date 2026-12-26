@@ -1162,6 +1162,18 @@ jobs:
               if ($selectedRuleCount -ne $preloadedRuleCount) {
                 throw "Existing saved-rule count changed unexpectedly. Before=$preloadedRuleCount; after=$selectedRuleCount."
               }
+              # The preceding five-mode smoke test ends at index 4. Reset the global
+              # filename case post-processor to "변경 안함" so this assertion isolates
+              # the saved rule's exact replacement casing (e.g. i'm -> I'm).
+              $caseModeReset = [RenameLiteShellSmoke]::SendMessageSimple($caseCombo, 0x014E,
+                [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+              if ($caseModeReset -ne 0) {
+                throw "Could not reset the global filename case mode to 변경 안함 before saved-rule tests."
+              }
+              $caseModeResetNotify = [IntPtr]::new((1 -shl 16) -bor 121)
+              [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111,
+                $caseModeResetNotify, $caseCombo)
+              Start-Sleep -Milliseconds 100
               # Force the EXISTING selected rule through checked-regex + checked-case-sensitive matching.
               [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F1,
                 [IntPtr]::new(1), [IntPtr]::Zero)
