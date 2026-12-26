@@ -103,14 +103,15 @@ $validator = $validator.Replace(
     '"same-spelling case-only replacements match and apply even when case-sensitive mode is checked"',
     '"case-only replacements bypass regex mode and use the case-insensitive literal path even when both options are checked"'
 )
-$explicitCaseOnlyCheck = @'
+$legacyCaseAssertionPattern = '(?s)check\("if \(rule\.useRegex && !IsCaseOnlyReplacement\(rule\.search, rule\.replace\)\)" in engine and.*?"case-only replacements bypass regex mode and use the case-insensitive literal path even when both options are checked"\)'
+$newCaseAssertion = @'
 check("ReplaceLiteralCaseInsensitive" in engine and
       "std::towlower(input[position + i])" in engine and
       "if (caseOnlyReplacement)" in engine and
       "ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount)" in engine,
-      "case-only replacements use an explicit case-insensitive literal matcher and preserve the exact replacement spelling")
+      "case-only replacements bypass regex mode and use the explicit case-insensitive literal path even when both options are checked")
 '@
-$validator = $validator.TrimEnd() + $nl + $nl + $explicitCaseOnlyCheck + $nl
+$validator = Replace-RegexOnce $validator $legacyCaseAssertionPattern $newCaseAssertion "replace the obsolete case-only matcher assertion"
 Write-Text $validatorPath $validator
 
 # Product version and installer metadata.
