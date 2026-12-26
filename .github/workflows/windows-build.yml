@@ -712,73 +712,43 @@ jobs:
 
             function Set-RenameLiteEditText([IntPtr]$edit, [string]$value) {
               if ($edit -eq [IntPtr]::Zero -or ![RenameLiteShellSmoke]::IsWindow($edit)) {
-                throw "Cannot set text on a null or invalid RenameLite edit HWND: $edit"
+                throw "Cannot type text into a null or invalid RenameLite edit HWND: $edit"
               }
 
-              $className = New-Object System.Text.StringBuilder 128
-              [void][RenameLiteShellSmoke]::GetClassName($edit, $className, $className.Capacity)
               $parent = [RenameLiteShellSmoke]::GetParent($edit)
               $controlId = [RenameLiteShellSmoke]::GetDlgCtrlID($edit)
               $ownerPid = [RenameLiteShellSmoke]::GetWindowOwnerPid($edit)
-              $style = [RenameLiteShellSmoke]::GetWindowLongPtr($edit, -16).ToInt64()
-              $beforeBuffer = New-Object System.Text.StringBuilder 512
-              [void][RenameLiteShellSmoke]::GetWindowText($edit, $beforeBuffer, $beforeBuffer.Capacity)
-              $before = $beforeBuffer.ToString()
-              $readOnly = (($style -band 0x800) -ne 0)
-              $visible = [RenameLiteShellSmoke]::IsWindowVisible($edit)
-              $enabled = [RenameLiteShellSmoke]::IsWindowEnabled($edit)
-              $liveEditHandles = @([RenameLiteShellSmoke]::FindAllEdits($mainWindow))
-
-              if ($liveEditHandles -notcontains $edit) {
-                throw "The edit HWND is no longer a descendant Edit control of the current main window. HWND=$edit; CurrentEditCount=$($liveEditHandles.Count)."
-              }
+              $className = New-Object System.Text.StringBuilder 128
+              [void][RenameLiteShellSmoke]::GetClassName($edit, $className, $className.Capacity)
               if ($className.ToString() -ne "Edit" -or $parent -eq [IntPtr]::Zero -or
-                  $ownerPid -ne $launchedPid -or !$visible -or !$enabled -or $readOnly) {
-                throw "Edit HWND validation failed: HWND=$edit; Class='$($className.ToString())'; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; ExpectedPid=$launchedPid; Visible=$visible; Enabled=$enabled; ES_READONLY=$readOnly; Style=0x$($style.ToString('X')); Text='$before'."
+                  $ownerPid -ne $launchedPid -or @([RenameLiteShellSmoke]::FindAllEdits($mainWindow)) -notcontains $edit) {
+                throw "Cannot type into an Edit outside the current RenameLite window: HWND=$edit; Class='$($className.ToString())'; Parent=$parent; PID=$ownerPid."
               }
 
-              # WM_SETTEXT is deterministic on the non-interactive GitHub runner, but
-              # it does not generate EN_CHANGE. Send the standard synchronous
-              # WM_COMMAND/EN_CHANGE notification with the real control ID and HWND
-              # so the app executes the same parent-window change handler used by
-              # normal Edit-control typing. This validates preview/apply/undo logic,
-              # not physical keyboard injection.
-              if (![RenameLiteShellSmoke]::SetWindowText($edit, $value)) {
-                throw "WM_SETTEXT failed for Edit HWND=$edit; ControlId=$controlId."
+              # Exercise the native Edit input path. Select the existing text and send
+              # WM_CHAR characters to the child control; the Edit itself must emit
+              # EN_UPDATE/EN_CHANGE to its parent. Do not synthesize WM_COMMAND and
+              # do not use cross-process GetWindowText as proof of the Edit's buffer.
+              [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x00B1, [IntPtr]::Zero, [IntPtr]::new(-1)) # EM_SETSEL
+              foreach ($character in $value.ToCharArray()) {
+                $charCode = [int][char]$character
+                [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x0102, [IntPtr]::new($charCode), [IntPtr]::Zero) # WM_CHAR
               }
 
-              $actual = ""
-              for ($attempt = 0; $attempt -lt 10; $attempt++) {
-                $actualBuffer = New-Object System.Text.StringBuilder 512
-                [void][RenameLiteShellSmoke]::GetWindowText($edit, $actualBuffer, $actualBuffer.Capacity)
-                $actual = $actualBuffer.ToString()
-                $actualLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
-                if ($actual -ceq $value -and $actualLength -eq $value.Length) { break }
-                Start-Sleep -Milliseconds 25
+              $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal(1024)
+              try {
+                [Runtime.InteropServices.Marshal]::WriteInt16($buffer, 0, 0)
+                $length = [RenameLiteShellSmoke]::SendMessageSimple($edit, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() # WM_GETTEXTLENGTH
+                [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x000D, [IntPtr]::new(512), $buffer) # WM_GETTEXT
+                $actual = [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer)
+                if ($actual -cne $value -or $length -ne $value.Length) {
+                  throw "Native Edit WM_CHAR input mismatch: HWND=$edit; ControlId=$controlId; Expected='$value' ($($value.Length)); Actual='$actual' ($length)."
+                }
               }
-              if ($actual -cne $value -or $actualLength -ne $value.Length) {
-                throw "WM_SETTEXT editor value mismatch: HWND=$edit; ControlId=$controlId; Expected='$value' ($($value.Length)); Actual='$actual' ($actualLength)."
+              finally {
+                [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
               }
-
-              Write-Output "GUI_EDIT_PRE_NOTIFY hwnd=$edit id=$controlId text='$actual' length=$actualLength."
-              $notifyCode = 0x0300 # EN_CHANGE
-              $commandWParam = [IntPtr]::new((($notifyCode -shl 16) -bor ($controlId -band 0xFFFF)))
-              $notifyResult = [IntPtr]::Zero
-              $notifySent = [RenameLiteShellSmoke]::SendMessageTimeout(
-                $parent, 0x0111, $commandWParam, $edit, 0x0001, 2000, [ref]$notifyResult)
-              if ($notifySent -eq [IntPtr]::Zero) {
-                throw "WM_COMMAND/EN_CHANGE notification timed out or was rejected: Parent=$parent; ControlId=$controlId; Edit=$edit; Win32Error=$([RenameLiteShellSmoke]::GetLastErrorCode())."
-              }
-
-              $afterBuffer = New-Object System.Text.StringBuilder 512
-              [void][RenameLiteShellSmoke]::GetWindowText($edit, $afterBuffer, $afterBuffer.Capacity)
-              $afterNotify = $afterBuffer.ToString()
-              Write-Output "GUI_EDIT_POST_NOTIFY hwnd=$edit id=$controlId text='$afterNotify' length=$([RenameLiteShellSmoke]::GetWindowTextLength($edit))."
-              $afterNotifyLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
-              if ($afterNotify -cne $value -or $afterNotifyLength -ne $value.Length) {
-                throw "GUI_EDIT_POST_NOTIFY_MISMATCH hwnd=$edit id=$controlId expected='$value' actual='$afterNotify' length=$afterNotifyLength."
-              }
-              Write-Output "Verified Edit text plus WM_COMMAND/EN_CHANGE: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Replaced='$before' with '$value'; NotificationResult=$notifyResult."
+              Write-Output "Verified native Edit WM_CHAR input and control WM_GETTEXT: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Text='$value'."
             }
 
             function Wait-RenameLiteApplyDialog() {
