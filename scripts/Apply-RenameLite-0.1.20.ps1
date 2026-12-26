@@ -28,7 +28,20 @@ function Replace-RegexOnce([string]$Text, [string]$Pattern, [string]$Replacement
 # Use an explicit character-folding matcher for case-only replacements.
 $enginePath = Join-Path $SourceRoot "src/core/RenameEngine.cpp"
 $engine = Read-Text $enginePath
+$includeBlock = "#include <cstdlib>" + $nl + "#include <fstream>" + $nl
+if (!$engine.Contains("#include <fstream>")) { $engine = $includeBlock + $engine }
 $foldCaseHelper = @'
+static void TraceRenameLite(const std::wstring& message) {
+    const char* temp = std::getenv("TEMP");
+    std::string path = temp ? temp : ".";
+    path += "\\RenameLite-EngineTrace.log";
+    std::ofstream stream(path, std::ios::out | std::ios::app);
+    if (!stream) return;
+    for (wchar_t ch : message) {
+        stream << (ch >= 0 && ch <= 0x7f ? static_cast<char>(ch) : '?');
+    }
+    stream << '\\n';
+}
 static wchar_t FoldCaseForRename(wchar_t value) {
     if (value >= L'A' && value <= L'Z') {
         return static_cast<wchar_t>(value + (L'a' - L'A'));
@@ -39,6 +52,32 @@ static wchar_t FoldCaseForRename(wchar_t value) {
 $foldAnchor = 'bool IsCaseOnlyReplacement(const std::wstring& search, const std::wstring& replacement) {'
 $engine = Replace-LiteralOnce $engine $foldAnchor ($foldCaseHelper + $foldAnchor) "stable ASCII case-fold helper"
 $engine = Replace-LiteralOnce $engine 'std::towlower(left) != std::towlower(right)' 'FoldCaseForRename(left) != FoldCaseForRename(right)' "case-only detector ASCII folding"
+$detectorPattern = '(?s)bool IsCaseOnlyReplacement\(const std::wstring& search, const std::wstring& replacement\) \{.*?\n\}'
+$detectorReplacement = @'
+bool IsCaseOnlyReplacement(const std::wstring& search, const std::wstring& replacement) {
+    TraceRenameLite(std::wstring(L"DETECT_ENTER search=[") + search +
+                    L"] replacement=[" + replacement + L"]");
+    if (search.empty() || search.size() != replacement.size()) {
+        TraceRenameLite(std::wstring(L"DETECT_FALSE length search=") + std::to_wstring(search.size()) +
+                        L" replacement=" + std::to_wstring(replacement.size()));
+        return false;
+    }
+    bool hasCaseChange = false;
+    for (std::size_t i = 0; i < search.size(); ++i) {
+        const wchar_t left = search[i];
+        const wchar_t right = replacement[i];
+        if (left == right) continue;
+        if (FoldCaseForRename(left) != FoldCaseForRename(right)) {
+            TraceRenameLite(std::wstring(L"DETECT_FALSE mismatchIndex=") + std::to_wstring(i));
+            return false;
+        }
+        hasCaseChange = true;
+    }
+    TraceRenameLite(hasCaseChange ? L"DETECT_TRUE" : L"DETECT_FALSE noCaseDifference");
+    return hasCaseChange;
+}
+'@
+$engine = Replace-RegexOnce $engine $detectorPattern $detectorReplacement "instrument case-only detector"
 $regexBranch = 'if (rule.useRegex) {'
 $engine = Replace-LiteralOnce $engine $regexBranch 'if (rule.useRegex && !IsCaseOnlyReplacement(rule.search, rule.replace)) {' "route case-only replacements out of regex mode"
 $caseInsensitiveHelper = @'
@@ -47,7 +86,12 @@ std::wstring ReplaceLiteralCaseInsensitive(const std::wstring& input,
                                              const std::wstring& replacement,
                                              std::size_t& matchCount) {
     matchCount = 0;
-    if (search.empty()) return input;
+    TraceRenameLite(std::wstring(L"MATCHER_ENTER search=[") + search +
+                    L"] replacement=[" + replacement + L"] inputLength=" + std::to_wstring(input.size()));
+    if (search.empty()) {
+        TraceRenameLite(L"MATCHER_EMPTY_SEARCH");
+        return input;
+    }
 
     std::wstring output;
     output.reserve(input.size());
@@ -72,6 +116,8 @@ std::wstring ReplaceLiteralCaseInsensitive(const std::wstring& input,
         }
     }
     output.append(input, copyStart, std::wstring::npos);
+    TraceRenameLite(std::wstring(L"MATCHER_EXIT count=") + std::to_wstring(matchCount) +
+                    L" output=[" + output + L"]");
     return output;
 }
 '@
@@ -83,12 +129,19 @@ if (!$engine.Contains('const bool caseOnlyReplacement = IsCaseOnlyReplacement(ru
 $caseOnlyCallPattern = 'const bool caseOnlyReplacement = IsCaseOnlyReplacement\(rule\.search, rule\.replace\);\s*step\.output = ReplaceLiteral\(working, rule\.search, rule\.replace,\s*rule\.caseSensitive && !caseOnlyReplacement, step\.matchCount\);'
 $caseOnlyCallReplacement = @'
 const bool caseOnlyReplacement = IsCaseOnlyReplacement(rule.search, rule.replace);
+                        TraceRenameLite(std::wstring(L"RULE search=[") + rule.search +
+                            L"] replacement=[" + rule.replace + L"] regex=" +
+                            (rule.useRegex ? L"1" : L"0") + L" caseSensitive=" +
+                            (rule.caseSensitive ? L"1" : L"0") + L" caseOnly=" +
+                            (caseOnlyReplacement ? L"1" : L"0"));
                         if (caseOnlyReplacement) {
                             step.output = ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount);
                         } else {
                             step.output = ReplaceLiteral(working, rule.search, rule.replace,
                                                          rule.caseSensitive, step.matchCount);
                         }
+                        TraceRenameLite(std::wstring(L"STEP_RESULT matchCount=") +
+                            std::to_wstring(step.matchCount) + L" output=[" + step.output + L"]");
 '@
 $engine = Replace-RegexOnce $engine $caseOnlyCallPattern $caseOnlyCallReplacement "explicit case-only matching and replacement dispatch"
 Write-Text $enginePath $engine
