@@ -215,3 +215,39 @@ RenameLite 0.1.20
 '@
 Write-Text (Join-Path $SourceRoot "CHANGELOG_0.1.20.txt") $changelog
 Write-Output "Applied RenameLite 0.1.20: case-only replacements now use the literal case-folded path regardless of the regex checkbox."
+
+# Runtime diagnosis: expose the actual GUI edit/change and preview call chain.
+$winPath = Join-Path $SourceRoot "src/win/RenameLiteWin.cpp"
+$winSource = Read-Text $winPath
+$winLines = $winSource -split "\r?\n"
+Write-Output "===== RenameLite GUI editor/preview source map ====="
+$needles = @(
+    "EN_CHANGE",
+    "WM_COMMAND",
+    "UpdatePreview",
+    "editorRule.search",
+    "editorRule.replace",
+    "GetWindowTextW",
+    "searchEdit",
+    "replaceEdit",
+    "scratch rule",
+    "새 규칙 입력 중"
+)
+$reported = @{}
+for ($lineIndex = 0; $lineIndex -lt $winLines.Count; $lineIndex++) {
+    $line = $winLines[$lineIndex]
+    foreach ($needle in $needles) {
+        if ($line.Contains($needle)) {
+            $start = [Math]::Max(0, $lineIndex - 2)
+            $end = [Math]::Min($winLines.Count - 1, $lineIndex + 3)
+            for ($contextIndex = $start; $contextIndex -le $end; $contextIndex++) {
+                if (!$reported.ContainsKey($contextIndex)) {
+                    $reported[$contextIndex] = $true
+                    Write-Output ("UI_SOURCE {0}: {1}" -f ($contextIndex + 1), $winLines[$contextIndex])
+                }
+            }
+            break
+        }
+    }
+}
+Write-Output "===== End GUI source map ====="
