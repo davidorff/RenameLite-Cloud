@@ -22,7 +22,7 @@ checks = [
 
 transaction_start = win.find("bool RunMoveTransaction(")
 verify_pos = win.find("if (!HasExactFilenameOnDisk(s.to))", transaction_start + 1) if transaction_start >= 0 else -1
-notify_pos = win.find("SHChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
+notify_pos = win.find("shellChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
 return_pos = win.find("return true;", verify_pos + 1) if verify_pos >= 0 else -1
 rollback_after_notify = (
     "return false;" in win[notify_pos:return_pos]
