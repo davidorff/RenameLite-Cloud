@@ -735,19 +735,22 @@ jobs:
                 throw "Edit HWND text length mismatch before input: HWND=$edit; API=$beforeLength; .NET=$($before.Length)."
               }
 
-              # Do not pass a PowerShell-process string pointer to the app process.
-              # Select all with pointer-free EM_SETSEL, then send real UTF-16 WM_CHAR
-              # messages to the verified EDIT HWND. The EDIT control itself emits
-              # its native EN_UPDATE/EN_CHANGE notifications; no synthetic WM_COMMAND
-              # or fabricated EN_CHANGE notification is sent by this helper.
-              [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x00B1,
-                [IntPtr]::Zero, [IntPtr]::new(-1))
-              $selection = [RenameLiteShellSmoke]::SendMessageSimple($edit, 0x00B0,
-                [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
-              $selectionStart = [int]($selection -band 0xFFFF)
-              $selectionEnd = [int](($selection -shr 16) -band 0xFFFF)
-              if ($selectionStart -ne 0 -or $selectionEnd -ne $beforeLength) {
-                throw "EM_SETSEL verification failed: HWND=$edit; ControlId=$controlId; BeforeLength=$beforeLength; EM_GETSEL=($selectionStart,$selectionEnd); Text='$before'."
+              # WM_SETTEXT is used only to clear the verified Edit control. Run #2
+              # confirmed this cross-process API updates the control text reliably,
+              # but it did not refresh the app's preview on its own.
+              # Then deliver each UTF-16 character as WM_CHAR. The native Edit
+              # control processes the characters and raises its own EN_UPDATE/
+              # EN_CHANGE notifications to the parent window.
+              # No cross-process string pointer, EM_SETSEL, synthetic WM_COMMAND,
+              # or fabricated EN_CHANGE notification is used.
+              if (![RenameLiteShellSmoke]::SetWindowText($edit, "")) {
+                throw "WM_SETTEXT could not clear Edit HWND=$edit; ControlId=$controlId."
+              }
+              $clearedBuffer = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($edit, $clearedBuffer, $clearedBuffer.Capacity)
+              $clearedLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
+              if ($clearedBuffer.Length -ne 0 -or $clearedLength -ne 0) {
+                throw "WM_SETTEXT clear verification failed: HWND=$edit; ControlId=$controlId; Text='$($clearedBuffer.ToString())'; Length=$clearedLength."
               }
 
               for ($index = 0; $index -lt $value.Length; $index++) {
