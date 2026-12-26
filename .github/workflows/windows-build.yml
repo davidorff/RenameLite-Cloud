@@ -252,6 +252,13 @@ jobs:
           & ".\scripts\Apply-RenameLite-0.1.21.ps1" -SourceRoot $srcRoot
           if (-not $?) { throw "Could not apply RenameLite 0.1.21 real case-only rename regression fixes." }
 
+      - name: Inspect case-only rename and Apply implementation
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Inspect-RenameLite-Apply.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "RenameLite Apply source inspection failed." }
+
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
         run: |
