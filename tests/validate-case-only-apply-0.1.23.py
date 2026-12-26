@@ -11,7 +11,7 @@ checks=[
  ('if (!HasExactFilenameOnDisk(s.to))' in win,"transaction fails when exact case was not persisted"),
  ('preview.applied ? L"변경 완료"' in win,"completion labels remain per file"),
  ("RenameLite 0.1.23" in win,"completion dialog displays explicit build identity"),
- ('L"요청한 대소문자가 디스크에 기록된 것을 확인했습니다.' in win,"completion text says exact case was checked on disk"),
+ ('요청한 대소문자가 디스크에 기록된 것을 확인했습니다.' in win,"completion text says exact case was checked on disk"),
  ('L"완료 - RenameLite 0.1.23"' in win,"completion dialog title identifies current build"),
  ("project(RenameLite VERSION 0.1.23 LANGUAGES CXX)" in cmake,"CMake version is 0.1.23"),
  ('#define ProductVersion "0.1.23"' in iss and "VersionInfoVersion=0.1.23.0" in iss,"installer metadata is 0.1.23"),

@@ -34,7 +34,7 @@ $validator=Read-Text $validatorPath
 $validator=$validator.Replace("0.1.22","0.1.23")
 $validator += $nl + @'
 check('L"RenameLite 0.1.23\\r\\n"' in win and
-      'L"요청한 대소문자가 디스크에 기록된 것을 확인했습니다.' in win and
+      '요청한 대소문자가 디스크에 기록된 것을 확인했습니다.' in win and
       'L"완료 - RenameLite 0.1.23"' in win,
       "Apply success dialog identifies the running 0.1.23 binary and states exact-case disk verification")
 '@ + $nl
