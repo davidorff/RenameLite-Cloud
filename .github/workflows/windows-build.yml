@@ -751,7 +751,7 @@ jobs:
               Write-Output "Verified native Edit WM_CHAR input and control WM_GETTEXT: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Text='$value'."
             }
 
-            function Get-RenameLiteEditText([IntPtr]$edit) {
+            function Get-RenameLiteControlText([IntPtr]$edit) {
               if ($edit -eq [IntPtr]::Zero -or ![RenameLiteShellSmoke]::IsWindow($edit)) {
                 throw "Cannot read text from a null or invalid RenameLite Edit HWND: $edit"
               }
@@ -1160,16 +1160,15 @@ jobs:
               Write-Output "$label live editor handles: search=$liveSearchEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveSearchEdit))); replacement=$liveReplaceEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveReplaceEdit)))."
               Set-RenameLiteEditText $liveSearchEdit $search
               Set-RenameLiteEditText $liveReplaceEdit $replacement
-              $searchValue = Get-RenameLiteEditText $liveSearchEdit
-              $replaceValue = Get-RenameLiteEditText $liveReplaceEdit
+              $searchValue = Get-RenameLiteControlText $liveSearchEdit
+              $replaceValue = Get-RenameLiteControlText $liveReplaceEdit
               if ($searchValue -cne $search -or $replaceValue -cne $replacement) {
                 throw "$label editor input mismatch. Search='$searchValue'; Replace='$replaceValue'."
               }
               $statusHwnd = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119)
-              $statusBuffer = New-Object System.Text.StringBuilder 512
-              [void][RenameLiteShellSmoke]::GetWindowText($statusHwnd, $statusBuffer, $statusBuffer.Capacity)
-              if (!$statusBuffer.ToString().Contains("새 규칙 입력 중")) {
-                throw "$label native edit change did not activate the unselected scratch rule. Status='$($statusBuffer.ToString())'."
+              $statusValue = Get-RenameLiteControlText $statusHwnd
+              if (!$statusValue.Contains("새 규칙 입력 중")) {
+                throw "$label native edit change did not activate the unselected scratch rule. Status='$statusValue'."
               }
               Start-Sleep -Milliseconds 250
               if (Test-Path -LiteralPath $engineTracePath) {
