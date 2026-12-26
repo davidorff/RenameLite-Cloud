@@ -28,7 +28,7 @@ foreach ($required in @(
 
 $validatorPath = Join-Path $SourceRoot "tests/validate-package.py"
 $validator = Read-Text $validatorPath
-$validator = Replace-LiteralOnce $validator '0.1.20' '0.1.21' "validator product version"
+$validator = $validator.Replace('0.1.20', '0.1.21')
 Write-Text $validatorPath $validator
 
 $cmakePath = Join-Path $SourceRoot "CMakeLists.txt"
