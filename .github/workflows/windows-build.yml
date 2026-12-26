@@ -245,31 +245,33 @@ jobs:
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           & ".\scripts\Apply-RenameLite-0.1.20.ps1" -SourceRoot $srcRoot
           if (-not $?) { throw "Could not apply RenameLite 0.1.20 case-folded literal conversion fix." }
-      - name: Apply RenameLite 0.1.21 real case-only rename regression fixes
+      - name: Apply RenameLite 0.1.22 real case-only rename regression fixes
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
-          & ".\scripts\Apply-RenameLite-0.1.21.ps1" -SourceRoot $srcRoot
-          if (-not $?) { throw "Could not apply RenameLite 0.1.21 real case-only rename regression fixes." }
+          & ".\scripts\Apply-RenameLite-0.1.22.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.22 real case-only rename regression fixes." }
 
-      - name: Inspect case-only rename and Apply implementation
+      - name: Apply RenameLite 0.1.22 exact filename verification and per-file Apply status
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
-          & ".\scripts\Inspect-RenameLite-Apply.ps1" -SourceRoot $srcRoot
-          if (-not $?) { throw "RenameLite Apply source inspection failed." }
+          & ".\scripts\Apply-RenameLite-0.1.22.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.22 exact filename verification." }
+          python ".\tests\validate-case-only-apply.py" $srcRoot
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.22 Apply regression validation failed." }
 
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           python (Join-Path $srcRoot "tests/validate-package.py")
-          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.21 static source validation failed." }
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.22 static source validation failed." }
 
           Push-Location $srcRoot
           try {
             & ".\packaging\Build-Windows.ps1" -Configuration Release
-            if (-not $?) { throw "RenameLite 0.1.21 Windows x64 build or core tests failed." }
+            if (-not $?) { throw "RenameLite 0.1.22 Windows x64 build or core tests failed." }
 
             # The app payload must be PE32+ x64. The Inno Setup launcher itself may be PE32.
             $appExe = Join-Path $srcRoot "dist\BuildBin\RenameLite.exe"
@@ -378,8 +380,8 @@ jobs:
               throw "Machine-wide uninstall registration was not created in HKLM."
             }
             $uninstallMetadata = Get-ItemProperty -LiteralPath $allUsersUninstallKey
-            if ($uninstallMetadata.DisplayVersion -ne "0.1.21") {
-              throw "HiBit/Windows uninstall $uninstall display version is not 0.1.21: '$($uninstallMetadata.DisplayVersion)'"
+            if ($uninstallMetadata.DisplayVersion -ne "0.1.22") {
+              throw "HiBit/Windows uninstall $uninstall display version is not 0.1.22: '$($uninstallMetadata.DisplayVersion)'"
             }
             if ($uninstallMetadata.InstallLocation.TrimEnd('\') -ne $smokeDir.TrimEnd('\')) {
               throw "Uninstall registration points to the wrong install directory: '$($uninstallMetadata.InstallLocation)'"
@@ -397,7 +399,7 @@ jobs:
               throw "The old per-user application folder was not cleaned."
             }
             Write-Output "Verified HKLM/HKCU legacy app folders and registrations were cleaned without launching either old uninstaller."
-            Write-Output "Verified one HKLM-only installation and uninstall DisplayVersion 0.1.21 at the Program Files path."
+            Write-Output "Verified one HKLM-only installation and uninstall DisplayVersion 0.1.22 at the Program Files path."
 
             if (!(Test-Path -LiteralPath $settingsFile)) {
               throw "Saved RenameLite.dat was removed during update; in-place preservation failed."
@@ -1563,7 +1565,7 @@ jobs:
 
             $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
             @(
-              "Version=0.1.21"
+              "Version=0.1.22"
               "Product=RenameLite"
               "Architecture=x64"
               "ApplicationPayloadArchitecture=PE32+ (0x8664)"
@@ -1577,7 +1579,7 @@ jobs:
           }
           finally { Pop-Location }
 
-      - name: Publish verified RenameLite 0.1.21 installer as Draft Release
+      - name: Publish verified RenameLite 0.1.22 installer as Draft Release
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.event_name != 'push' || !contains(github.event.head_commit.message, 'test-only:'))
         shell: pwsh
         env:
