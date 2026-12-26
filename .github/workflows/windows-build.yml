@@ -270,12 +270,21 @@ jobs:
           python ".\tests\validate-case-only-apply-0.1.23.py" $srcRoot
           if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.23 static diagnostic validation failed." }
 
+      - name: Apply RenameLite 0.1.24 post-commit Windows Shell notifications
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.24.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.24 Shell notification patch." }
+          python ".\tests\validate-shell-notify-0.1.24.py" $srcRoot
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.24 Shell notification validation failed." }
+
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           python (Join-Path $srcRoot "tests/validate-package.py")
-          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.23 static source validation failed." }
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.24 static source validation failed." }
 
           Push-Location $srcRoot
           try {
@@ -1611,7 +1620,7 @@ jobs:
           }
           finally { Pop-Location }
 
-      - name: Publish verified RenameLite 0.1.23 installer as Draft Release
+      - name: Publish verified RenameLite 0.1.24 installer as Draft Release
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.event_name != 'push' || !contains(github.event.head_commit.message, 'test-only:'))
         shell: pwsh
         env:
