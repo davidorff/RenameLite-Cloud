@@ -219,6 +219,56 @@ Write-Output "Applied RenameLite 0.1.20: case-only replacements now use the lite
 # Runtime diagnosis: expose the actual GUI edit/change and preview call chain.
 $winPath = Join-Path $SourceRoot "src/win/RenameLiteWin.cpp"
 $winSource = Read-Text $winPath
+foreach ($header in @("#include <cstdlib>", "#include <fstream>", "#include <string>")) {
+    if (!$winSource.Contains($header)) { $winSource = $header + $nl + $winSource }
+}
+$uiTraceHelper = @'
+static void TraceRenameLiteUi(const std::wstring& message) {
+    const char* temp = std::getenv("TEMP");
+    std::string path = temp ? temp : ".";
+    path += "\\RenameLite-EngineTrace.log";
+    std::ofstream stream(path, std::ios::out | std::ios::app);
+    if (!stream) return;
+    for (wchar_t ch : message) {
+        stream << (ch >= 0 && ch <= 0x7f ? static_cast<char>(ch) : '?');
+    }
+    stream << '\n';
+}
+'@
+$markAnchor = 'void MarkEditorDirty() {'
+if (!$winSource.Contains($markAnchor)) { throw "Could not locate MarkEditorDirty for runtime tracing." }
+$winSource = $winSource.Replace($markAnchor, $markAnchor + $nl + '    TraceRenameLiteUi(L"MARK_EDITOR_DIRTY_ENTER");')
+$readDraftAnchor = '    ReadEditorDraft();'
+if (([regex]::Matches($winSource, [regex]::Escape($readDraftAnchor))).Count -ne 1) {
+    throw "Expected one ReadEditorDraft call inside MarkEditorDirty."
+}
+$readDraftLog = @'
+    ReadEditorDraft();
+    TraceRenameLiteUi(std::wstring(L"MARK_EDITOR_DIRTY search=[") + g.editorRule.search +
+        L"] replace=[" + g.editorRule.replace + L"] selectedRule=" +
+        std::to_wstring(g.selectedRule) + L" dirty=" + (g.editorDirty ? L"1" : L"0"));
+'@
+$winSource = $winSource.Replace($readDraftAnchor, $readDraftLog.TrimEnd())
+$refreshPattern = '(?m)^void RefreshPreview\(\)\s*\{'
+if (([regex]::Matches($winSource, $refreshPattern)).Count -ne 1) {
+    throw "Expected exactly one void RefreshPreview() definition for runtime tracing."
+}
+$winSource = [regex]::Replace($winSource, $refreshPattern,
+    'void RefreshPreview() {' + $nl +
+    '    TraceRenameLiteUi(std::wstring(L"REFRESH_PREVIEW search=[") + g.editorRule.search +' + $nl +
+    '        L"] replace=[" + g.editorRule.replace + L"] selectedRule=" + std::to_wstring(g.selectedRule) +' + $nl +
+    '        L" dirty=" + (g.editorDirty ? L"1" : L"0"));', 1)
+$wmCodeAnchor = '    const int code = HIWORD(wp);'
+if (([regex]::Matches($winSource, [regex]::Escape($wmCodeAnchor))).Count -ne 1) {
+    throw "Expected one WM_COMMAND notification code extraction."
+}
+$wmCodeLog = @'
+    const int code = HIWORD(wp);
+    TraceRenameLiteUi(std::wstring(L"WM_COMMAND id=") + std::to_wstring(id) +
+        L" code=" + std::to_wstring(code) + L" updating=" + (g.updating ? L"1" : L"0"));
+'@
+$winSource = $winSource.Replace($wmCodeAnchor, $wmCodeLog.TrimEnd())
+[System.IO.File]::WriteAllText($winPath, $winSource, [System.Text.UTF8Encoding]::new($false))
 $winLines = $winSource -split "\r?\n"
 Write-Output "===== RenameLite GUI editor/preview source map ====="
 $needles = @(
