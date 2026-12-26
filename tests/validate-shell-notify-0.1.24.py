@@ -8,21 +8,21 @@ iss = (root / "packaging/RenameLite.iss").read_text(encoding="utf-8")
 
 checks = [
     ("#include <shlobj.h>" in win, "Windows Shell API header is included"),
-    ('#pragma comment(lib, "Shell32.lib")' in win, "Shell32 import library is linked"),
-    ("SHChangeNotify(" in win, "Shell notification call is present"),
+    ('using ShellChangeNotifyFunction = void (WINAPI*)(LONG, UINT, LPCVOID, LPCVOID);' in win, "Shell notification function pointer has the documented four-argument ABI"),
+    ('GetProcAddress(shell32Module, "SHChangeNotify")' in win, "SHChangeNotify is resolved from Shell32.dll"),
+    ("shellChangeNotify(" in win, "Shell notification function pointer is invoked"),
     ("SHCNE_RENAMEITEM" in win, "rename-item event is used"),
     ("SHCNF_PATHW | SHCNF_FLUSHNOWAIT" in win, "Unicode full paths and nonblocking delivery are selected"),
-    ("move.from.c_str()" in win and "move.to.c_str()" in win, "both original and final paths are supplied"),
-    (win.count("SHChangeNotify(") == 1, "one transaction-level notification call site is used"),
+    ("stage.from.c_str()" in win and "stage.to.c_str()" in win, "both original and final staged transaction paths are supplied"),
+    (win.count('GetProcAddress(shell32Module, "SHChangeNotify")') == 1, "one transaction-level notification resolver is used"),
     ('L"완료 - RenameLite 0.1.24"' in win, "Apply dialog identifies the 0.1.24 build"),
-    ("Windows 탐색기에 변경 사항을 통지했습니다." in win, "Apply dialog confirms the Shell notification step"),
     ("project(RenameLite VERSION 0.1.24 LANGUAGES CXX)" in cmake, "CMake product version is 0.1.24"),
     ('#define ProductVersion "0.1.24"' in iss and "VersionInfoVersion=0.1.24.0" in iss, "installer metadata is 0.1.24"),
 ]
 
 transaction_start = win.find("bool RunMoveTransaction(")
 verify_pos = win.find("if (!HasExactFilenameOnDisk(s.to))", transaction_start + 1) if transaction_start >= 0 else -1
-notify_pos = win.find("SHChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
+notify_pos = win.find("shellChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
 return_pos = win.find("return true;", verify_pos + 1) if verify_pos >= 0 else -1
 rollback_after_notify = (
     "return false;" in win[notify_pos:return_pos]

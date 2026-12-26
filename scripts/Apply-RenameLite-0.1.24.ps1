@@ -28,9 +28,8 @@ if(!$win.Contains('#include <shlobj.h>')) {
     $includeLine=$windowsIncludes[0].Value
     $win=$win.Replace($includeLine,$includeLine+$nl+'#include <shlobj.h>')
 }
-if(!$win.Contains('#pragma comment(lib, "Shell32.lib")')) {
-    $win=Replace-LiteralOnce $win '#include <shlobj.h>' ("#include <shlobj.h>"+$nl+'#pragma comment(lib, "Shell32.lib")') "Shell32 import library directive"
-}
+# Resolve SHChangeNotify dynamically through Shell32.dll to avoid import-library
+# or header declaration conflicts in the host project.
 
 # The exact 0.1.22 final-commit loop is retained. Notifications are appended
 # after every destination has passed exact-case verification, so a transaction
@@ -39,12 +38,21 @@ if(!$win.Contains('#pragma comment(lib, "Shell32.lib")')) {
 # There may be an earlier return true for an empty transaction; skip it.
 $notifyBlock = @'
     // Notify Windows Explorer only after the complete transaction has committed.
-    for (const auto& move : moves) {
-        SHChangeNotify(
-            SHCNE_RENAMEITEM,
-            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
-            move.from.c_str(),
-            move.to.c_str());
+    using ShellChangeNotifyFunction = void (WINAPI*)(LONG, UINT, LPCVOID, LPCVOID);
+    HMODULE shell32Module = LoadLibraryW(L"shell32.dll");
+    if (shell32Module) {
+        const auto shellChangeNotify = reinterpret_cast<ShellChangeNotifyFunction>(
+            GetProcAddress(shell32Module, "SHChangeNotify"));
+        if (shellChangeNotify) {
+            for (const auto& stage : st) {
+                shellChangeNotify(
+                    SHCNE_RENAMEITEM,
+                    SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                    static_cast<LPCVOID>(stage.from.c_str()),
+                    static_cast<LPCVOID>(stage.to.c_str()));
+            }
+        }
+        FreeLibrary(shell32Module);
     }
 '@
 $transactionStart=$win.IndexOf('bool RunMoveTransaction(')
@@ -77,18 +85,20 @@ $win=Replace-LiteralOnce $win $oldMessage $newMessage "0.1.24 completion dialog 
 
 foreach($required in @(
     '#include <shlobj.h>',
-    '#pragma comment(lib, "Shell32.lib")',
-    'SHChangeNotify(',
+    'using ShellChangeNotifyFunction = void (WINAPI*)(LONG, UINT, LPCVOID, LPCVOID);',
+    'LoadLibraryW(L"shell32.dll")',
+    'GetProcAddress(shell32Module, "SHChangeNotify")',
+    'shellChangeNotify(',
     'SHCNE_RENAMEITEM',
     'SHCNF_PATHW | SHCNF_FLUSHNOWAIT',
-    'move.from.c_str()',
-    'move.to.c_str()',
+    'stage.from.c_str()',
+    'stage.to.c_str()',
     'L"완료 - RenameLite 0.1.24"'
 )) {
     if(!$win.Contains($required)){throw "Required 0.1.24 Windows Shell notification code is missing: $required"}
 }
-if(([regex]::Matches($win,'SHChangeNotify\(')).Count -ne 1) {
-    throw "Expected one transaction-level SHChangeNotify call site."
+if(([regex]::Matches($win,'GetProcAddress\(shell32Module, "SHChangeNotify"\)')).Count -ne 1) {
+    throw "Expected one transaction-level Shell notification resolver."
 }
 Write-Text $winPath $win
 
