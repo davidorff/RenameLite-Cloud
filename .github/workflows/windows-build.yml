@@ -660,40 +660,18 @@ jobs:
               [DllImport("user32.dll")]
               public static extern bool BringWindowToTop(IntPtr hwnd);
               public static void ReplaceEditText(IntPtr edit, string value) {
-                uint ownerPid = GetWindowOwnerPid(edit);
-                IntPtr process = OpenProcess(0x0038, false, ownerPid);
-                if (process == IntPtr.Zero)
-                  throw new InvalidOperationException("OpenProcess failed for the target Edit control.");
-
-                byte[] data = Encoding.Unicode.GetBytes(value + "\0");
-                IntPtr local = IntPtr.Zero;
-                IntPtr remote = IntPtr.Zero;
+                // EM_REPLACESEL is a system-defined message. SendMessageTimeout
+                // marshals this local Unicode buffer into the receiving process.
+                IntPtr local = Marshal.StringToHGlobalUni(value);
                 try {
-                  local = Marshal.AllocHGlobal(data.Length);
-                  Marshal.Copy(data, 0, local, data.Length);
-                  remote = VirtualAllocEx(process, IntPtr.Zero, new UIntPtr((uint)data.Length), 0x3000, 0x04);
-                  if (remote == IntPtr.Zero)
-                    throw new InvalidOperationException("VirtualAllocEx failed for the target Edit text.");
-
-                  UIntPtr bytesWritten;
-                  if (!WriteProcessMemory(process, remote, local, new UIntPtr((uint)data.Length), out bytesWritten) ||
-                      bytesWritten.ToUInt64() != (ulong)data.Length)
-                    throw new InvalidOperationException("Could not write the complete Unicode text into the target Edit process.");
-
-                  // EM_SETSEL selects the current text. EM_REPLACESEL then performs
-                  // a normal Edit-control replacement and emits its native change
-                  // notifications. The string pointer must belong to the target
-                  // process because EM_REPLACESEL does not marshal custom pointers.
                   IntPtr messageResult;
-                  if (SendMessageTimeout(edit, 0x00B1, IntPtr.Zero, new IntPtr(-1), 0x0002, 2000, out messageResult) == IntPtr.Zero)
+                  if (SendMessageTimeout(edit, 0x00B1, IntPtr.Zero, new IntPtr(-1), 0x0001, 2000, out messageResult) == IntPtr.Zero)
                     throw new InvalidOperationException("EM_SETSEL timed out or was rejected by the target Edit control.");
-                  if (SendMessageTimeout(edit, 0x00C2, new IntPtr(1), remote, 0x0002, 2000, out messageResult) == IntPtr.Zero)
+                  if (SendMessageTimeout(edit, 0x00C2, new IntPtr(1), local, 0x0001, 2000, out messageResult) == IntPtr.Zero)
                     throw new InvalidOperationException("EM_REPLACESEL timed out or was rejected by the target Edit control.");
                 }
                 finally {
-                  if (remote != IntPtr.Zero) VirtualFreeEx(process, remote, UIntPtr.Zero, 0x8000);
-                  if (local != IntPtr.Zero) Marshal.FreeHGlobal(local);
-                  CloseHandle(process);
+                  Marshal.FreeHGlobal(local);
                 }
               }
               public static uint GetLastErrorCode() {
