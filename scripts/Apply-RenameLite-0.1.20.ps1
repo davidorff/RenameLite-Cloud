@@ -28,6 +28,17 @@ function Replace-RegexOnce([string]$Text, [string]$Pattern, [string]$Replacement
 # Use an explicit character-folding matcher for case-only replacements.
 $enginePath = Join-Path $SourceRoot "src/core/RenameEngine.cpp"
 $engine = Read-Text $enginePath
+$foldCaseHelper = @'
+static wchar_t FoldCaseForRename(wchar_t value) {
+    if (value >= L'A' && value <= L'Z') {
+        return static_cast<wchar_t>(value + (L'a' - L'A'));
+    }
+    return value;
+}
+'@
+$foldAnchor = 'bool IsCaseOnlyReplacement(const std::wstring& search, const std::wstring& replacement) {'
+$engine = Replace-LiteralOnce $engine $foldAnchor ($foldCaseHelper + $foldAnchor) "stable ASCII case-fold helper"
+$engine = Replace-LiteralOnce $engine 'std::towlower(left) != std::towlower(right)' 'FoldCaseForRename(left) != FoldCaseForRename(right)' "case-only detector ASCII folding"
 $regexBranch = 'if (rule.useRegex) {'
 $engine = Replace-LiteralOnce $engine $regexBranch 'if (rule.useRegex && !IsCaseOnlyReplacement(rule.search, rule.replace)) {' "route case-only replacements out of regex mode"
 $caseInsensitiveHelper = @'
@@ -45,7 +56,7 @@ std::wstring ReplaceLiteralCaseInsensitive(const std::wstring& input,
     while (position + search.size() <= input.size()) {
         bool matched = true;
         for (std::size_t i = 0; i < search.size(); ++i) {
-            if (std::towlower(input[position + i]) != std::towlower(search[i])) {
+            if (FoldCaseForRename(input[position + i]) != FoldCaseForRename(search[i])) {
                 matched = false;
                 break;
             }
@@ -105,11 +116,13 @@ $validator = $validator.Replace(
 )
 $legacyCaseAssertionPattern = '(?s)check\("if \(rule\.useRegex && !IsCaseOnlyReplacement\(rule\.search, rule\.replace\)\)" in engine and.*?"case-only replacements bypass regex mode and use the case-insensitive literal path even when both options are checked"\)'
 $newCaseAssertion = @'
-check("ReplaceLiteralCaseInsensitive" in engine and
-      "std::towlower(input[position + i])" in engine and
+check("FoldCaseForRename" in engine and
+      "value >= L'A' && value <= L'Z'" in engine and
+      "FoldCaseForRename(left) != FoldCaseForRename(right)" in engine and
+      "FoldCaseForRename(input[position + i]) != FoldCaseForRename(search[i])" in engine and
       "if (caseOnlyReplacement)" in engine and
       "ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount)" in engine,
-      "case-only replacements bypass regex mode and use the explicit case-insensitive literal path even when both options are checked")
+      "case-only replacements bypass regex mode and use deterministic ASCII case folding in both detection and matching")
 '@
 $validator = Replace-RegexOnce $validator $legacyCaseAssertionPattern $newCaseAssertion "replace the obsolete case-only matcher assertion"
 Write-Text $validatorPath $validator
