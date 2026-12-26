@@ -751,6 +751,23 @@ jobs:
               Write-Output "Verified native Edit WM_CHAR input and control WM_GETTEXT: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Text='$value'."
             }
 
+            function Get-RenameLiteEditText([IntPtr]$edit) {
+              if ($edit -eq [IntPtr]::Zero -or ![RenameLiteShellSmoke]::IsWindow($edit)) {
+                throw "Cannot read text from a null or invalid RenameLite Edit HWND: $edit"
+              }
+              $length = [RenameLiteShellSmoke]::SendMessageSimple($edit, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() # WM_GETTEXTLENGTH
+              if ($length -lt 0 -or $length -gt 500) { throw "Unexpected Edit text length $length for HWND=$edit." }
+              $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal(($length + 1) * 2)
+              try {
+                [Runtime.InteropServices.Marshal]::WriteInt16($buffer, 0, 0)
+                [void][RenameLiteShellSmoke]::SendMessageSimple($edit, 0x000D, [IntPtr]::new($length + 1), $buffer) # WM_GETTEXT
+                return [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer)
+              }
+              finally {
+                [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
+              }
+            }
+
             function Wait-RenameLiteApplyDialog() {
               for ($attempt = 0; $attempt -lt 100; $attempt++) {
                 $dialog = [RenameLiteShellSmoke]::FindWindow($null, "완료")
@@ -1143,12 +1160,10 @@ jobs:
               Write-Output "$label live editor handles: search=$liveSearchEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveSearchEdit))); replacement=$liveReplaceEdit (ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($liveReplaceEdit)))."
               Set-RenameLiteEditText $liveSearchEdit $search
               Set-RenameLiteEditText $liveReplaceEdit $replacement
-              $searchBuffer = New-Object System.Text.StringBuilder 512
-              $replaceBuffer = New-Object System.Text.StringBuilder 512
-              [void][RenameLiteShellSmoke]::GetWindowText($liveSearchEdit, $searchBuffer, $searchBuffer.Capacity)
-              [void][RenameLiteShellSmoke]::GetWindowText($liveReplaceEdit, $replaceBuffer, $replaceBuffer.Capacity)
-              if ($searchBuffer.ToString() -cne $search -or $replaceBuffer.ToString() -cne $replacement) {
-                throw "$label editor input mismatch. Search='$($searchBuffer.ToString())'; Replace='$($replaceBuffer.ToString())'."
+              $searchValue = Get-RenameLiteEditText $liveSearchEdit
+              $replaceValue = Get-RenameLiteEditText $liveReplaceEdit
+              if ($searchValue -cne $search -or $replaceValue -cne $replacement) {
+                throw "$label editor input mismatch. Search='$searchValue'; Replace='$replaceValue'."
               }
               $statusHwnd = [RenameLiteShellSmoke]::GetDlgItem($mainWindow, 119)
               $statusBuffer = New-Object System.Text.StringBuilder 512
