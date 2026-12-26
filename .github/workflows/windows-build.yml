@@ -822,7 +822,7 @@ jobs:
             $shellSmokeDir = Join-Path $env:RUNNER_TEMP "RenameLite Shell Smoke"
             New-Item -ItemType Directory -Path $shellSmokeDir -Force | Out-Null
             $shellFile1 = Join-Path $shellSmokeDir "fIrSt's fILe wITh sPaces.tXt"
-            $shellFile2 = Join-Path $shellSmokeDir "I'M MOON 'quoted' & [data] (한글) file.txt"
+            $shellFile2 = Join-Path $shellSmokeDir "i'm moon 'quoted' & [data] (한글) file.txt"
             $shellFile3 = Join-Path $shellSmokeDir "third file.txt"
             [IO.File]::WriteAllText($shellFile1, "one")
             [IO.File]::WriteAllText($shellFile2, "two")
@@ -1151,7 +1151,7 @@ jobs:
               $caseModeResetNotify, $caseCombo)
             Start-Sleep -Milliseconds 100
 
-            $caseOnlyOriginal = "I'M MOON 'quoted' & [data] (한글) file.txt"
+            $caseOnlyOriginal = "i'm moon 'quoted' & [data] (한글) file.txt"
 
             function Invoke-CaseOnlyRenameSmoke([string]$search, [string]$replacement,
                                                 [string]$expected, [string]$label) {
@@ -1246,7 +1246,7 @@ jobs:
             # Source fixtures deliberately contain the exact lowercase words.
             # The previous moon fixture already contained "MooN", so it was a no-op.
             Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "i'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
-            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm moon 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
+            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
             # Clicking an option marks the unselected scratch editor dirty, so do not
