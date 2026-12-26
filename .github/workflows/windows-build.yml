@@ -760,6 +760,7 @@ jobs:
                 throw "WM_SETTEXT editor value mismatch: HWND=$edit; ControlId=$controlId; Expected='$value' ($($value.Length)); Actual='$actual' ($actualLength)."
               }
 
+              Write-Output "GUI_EDIT_PRE_NOTIFY hwnd=$edit id=$controlId text='$actual' length=$actualLength."
               $notifyCode = 0x0300 # EN_CHANGE
               $commandWParam = [IntPtr]::new((($notifyCode -shl 16) -bor ($controlId -band 0xFFFF)))
               $notifyResult = [IntPtr]::Zero
@@ -769,6 +770,10 @@ jobs:
                 throw "WM_COMMAND/EN_CHANGE notification timed out or was rejected: Parent=$parent; ControlId=$controlId; Edit=$edit; Win32Error=$([RenameLiteShellSmoke]::GetLastErrorCode())."
               }
 
+              $afterBuffer = New-Object System.Text.StringBuilder 512
+              [void][RenameLiteShellSmoke]::GetWindowText($edit, $afterBuffer, $afterBuffer.Capacity)
+              $afterNotify = $afterBuffer.ToString()
+              Write-Output "GUI_EDIT_POST_NOTIFY hwnd=$edit id=$controlId text='$afterNotify' length=$([RenameLiteShellSmoke]::GetWindowTextLength($edit))."
               Write-Output "Verified Edit text plus WM_COMMAND/EN_CHANGE: HWND=$edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Replaced='$before' with '$value'; NotificationResult=$notifyResult."
             }
 
