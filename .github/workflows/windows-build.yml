@@ -261,17 +261,26 @@ jobs:
           python ".\tests\validate-case-only-apply.py" $srcRoot
           if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.22 Apply regression validation failed." }
 
+      - name: Apply RenameLite 0.1.23 mixed-case source diagnostics and build identity
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.23.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.23 build identity patch." }
+          python ".\tests\validate-case-only-apply-0.1.23.py" $srcRoot
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.23 static diagnostic validation failed." }
+
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
         run: |
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           python (Join-Path $srcRoot "tests/validate-package.py")
-          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.22 static source validation failed." }
+          if ($LASTEXITCODE -ne 0) { throw "RenameLite 0.1.23 static source validation failed." }
 
           Push-Location $srcRoot
           try {
             & ".\packaging\Build-Windows.ps1" -Configuration Release
-            if (-not $?) { throw "RenameLite 0.1.22 Windows x64 build or core tests failed." }
+            if (-not $?) { throw "RenameLite 0.1.23 Windows x64 build or core tests failed." }
 
             # The app payload must be PE32+ x64. The Inno Setup launcher itself may be PE32.
             $appExe = Join-Path $srcRoot "dist\BuildBin\RenameLite.exe"
@@ -380,8 +389,8 @@ jobs:
               throw "Machine-wide uninstall registration was not created in HKLM."
             }
             $uninstallMetadata = Get-ItemProperty -LiteralPath $allUsersUninstallKey
-            if ($uninstallMetadata.DisplayVersion -ne "0.1.22") {
-              throw "HiBit/Windows uninstall $uninstall display version is not 0.1.22: '$($uninstallMetadata.DisplayVersion)'"
+            if ($uninstallMetadata.DisplayVersion -ne "0.1.23") {
+              throw "HiBit/Windows uninstall $uninstall display version is not 0.1.23: '$($uninstallMetadata.DisplayVersion)'"
             }
             if ($uninstallMetadata.InstallLocation.TrimEnd('\') -ne $smokeDir.TrimEnd('\')) {
               throw "Uninstall registration points to the wrong install directory: '$($uninstallMetadata.InstallLocation)'"
@@ -399,7 +408,7 @@ jobs:
               throw "The old per-user application folder was not cleaned."
             }
             Write-Output "Verified HKLM/HKCU legacy app folders and registrations were cleaned without launching either old uninstaller."
-            Write-Output "Verified one HKLM-only installation and uninstall DisplayVersion 0.1.22 at the Program Files path."
+            Write-Output "Verified one HKLM-only installation and uninstall DisplayVersion 0.1.23 at the Program Files path."
 
             if (!(Test-Path -LiteralPath $settingsFile)) {
               throw "Saved RenameLite.dat was removed during update; in-place preservation failed."
@@ -832,7 +841,7 @@ jobs:
             $shellSmokeDir = Join-Path $env:RUNNER_TEMP "RenameLite Shell Smoke"
             New-Item -ItemType Directory -Path $shellSmokeDir -Force | Out-Null
             $shellFile1 = Join-Path $shellSmokeDir "fIrSt's fILe wITh sPaces.tXt"
-            $shellFile2 = Join-Path $shellSmokeDir "i'm moon 'quoted' & [data] (한글) file.txt"
+            $shellFile2 = Join-Path $shellSmokeDir "i'm Moon 'quoted' & [data] (한글) file.txt"
             $shellFile3 = Join-Path $shellSmokeDir "third file.txt"
             [IO.File]::WriteAllText($shellFile1, "one")
             [IO.File]::WriteAllText($shellFile2, "two")
@@ -1200,6 +1209,13 @@ jobs:
               }
               function Invoke-SelectedRuleCaseOnlyRenameSmoke([string]$search, [string]$replacement,
                                                                [string]$expected, [string]$label) {
+                if ($expected -ceq $selectedRuleOriginal) {
+                  throw "$label saved-rule fixture is a no-op and cannot prove a case-only rename."
+                }
+                $initialExpected = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $expected })
+                if ($initialExpected.Count -ne 0) {
+                  throw "$label saved-rule target already exists before Apply; fixture would be a false positive."
+                }
                 $liveSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
                 $liveReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
                 Set-RenameLiteEditText $liveSearchEdit $search
@@ -1230,6 +1246,10 @@ jobs:
                   Start-Sleep -Milliseconds 100
                 }
                 if (!$committed) { throw "$label selected saved-rule Apply did not rename the file to '$expected'." }
+                $remainingOriginal = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $selectedRuleOriginal })
+                if ($remainingOriginal.Count -ne 0) {
+                  throw "$label selected-rule Apply reported success but exact original spelling '$selectedRuleOriginal' remains."
+                }
                 $dialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
                 if ($dialog -ne [IntPtr]::Zero) {
                   [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -1258,7 +1278,7 @@ jobs:
               }
               Invoke-SelectedRuleCaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "saved-rule lowercase apostrophe i'm -> I'm"
               Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> MooN"
-              Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MOON" "i'm MOON 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> all-uppercase MOON"
+              Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MOON" "i'm MOON 'quoted' & [data] (한글) file.txt" "saved-rule mixed-case Moon -> all-uppercase MOON"
               # Verify two case-only rules together on the same file, with both
               # persisted entries enabled. This is the multi-rule usage scenario
               # that the earlier isolated tests did not cover.
@@ -1378,10 +1398,17 @@ jobs:
               $caseModeResetNotify, $caseCombo)
             Start-Sleep -Milliseconds 100
 
-            $caseOnlyOriginal = "i'm moon 'quoted' & [data] (한글) file.txt"
+            $caseOnlyOriginal = "i'm Moon 'quoted' & [data] (한글) file.txt"
 
             function Invoke-CaseOnlyRenameSmoke([string]$search, [string]$replacement,
                                                 [string]$expected, [string]$label) {
+              if ($expected -ceq $caseOnlyOriginal) {
+                throw "$label regression fixture is a no-op and cannot prove a case-only rename."
+              }
+              $initialExpected = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $expected })
+              if ($initialExpected.Count -ne 0) {
+                throw "$label expected target already exists before Apply; fixture would be a false positive."
+              }
               $currentRowName = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 0)
               if ($currentRowName -cne $caseOnlyOriginal) {
                 throw "$label fixture row mismatch. Expected '$caseOnlyOriginal'; got '$currentRowName'."
@@ -1435,6 +1462,10 @@ jobs:
                 if ($dialog -ne [IntPtr]::Zero) { [void][RenameLiteShellSmoke]::PostMessage($dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
                 throw "$label Apply did not rename the file. Expected '$expected'."
               }
+              $remainingOriginal = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $caseOnlyOriginal })
+              if ($remainingOriginal.Count -ne 0) {
+                throw "$label reported Apply but the exact original spelling '$caseOnlyOriginal' still exists."
+              }
               $applyDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
               if ($applyDialog -ne [IntPtr]::Zero) {
                 [void][RenameLiteShellSmoke]::PostMessage($applyDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -1475,7 +1506,7 @@ jobs:
             Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
             Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
             Invoke-CaseOnlyRenameSmoke "moon" "MOON" "i'm MOON 'quoted' & [data] (한글) file.txt" "scratch lowercase moon -> all-uppercase MOON"
-            Invoke-CaseOnlyRenameSmoke "moon" "Moon" "i'm Moon 'quoted' & [data] (한글) file.txt" "scratch lowercase moon -> title-case Moon"
+            Invoke-CaseOnlyRenameSmoke "moon" "mOON" "i'm mOON 'quoted' & [data] (한글) file.txt" "scratch mixed-case Moon -> mOON"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
             # Clicking an option marks the unselected scratch editor dirty, so do not
@@ -1566,7 +1597,7 @@ jobs:
 
             $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
             @(
-              "Version=0.1.22"
+              "Version=0.1.23"
               "Product=RenameLite"
               "Architecture=x64"
               "ApplicationPayloadArchitecture=PE32+ (0x8664)"
@@ -1580,7 +1611,7 @@ jobs:
           }
           finally { Pop-Location }
 
-      - name: Publish verified RenameLite 0.1.22 installer as Draft Release
+      - name: Publish verified RenameLite 0.1.23 installer as Draft Release
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.event_name != 'push' || !contains(github.event.head_commit.message, 'test-only:'))
         shell: pwsh
         env:
