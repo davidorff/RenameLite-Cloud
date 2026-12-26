@@ -40,7 +40,7 @@ static void TraceRenameLite(const std::wstring& message) {
     for (wchar_t ch : message) {
         stream << (ch >= 0 && ch <= 0x7f ? static_cast<char>(ch) : '?');
     }
-    stream << '\\n';
+    stream << '\n';
 }
 static wchar_t FoldCaseForRename(wchar_t value) {
     if (value >= L'A' && value <= L'Z') {
