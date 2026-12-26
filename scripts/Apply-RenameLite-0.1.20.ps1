@@ -277,7 +277,7 @@ $markAnchor = 'void MarkEditorDirty() {'
 if (([regex]::Matches($winSource, [regex]::Escape($markAnchor))).Count -ne 1) {
     throw "Expected exactly one MarkEditorDirty anchor for runtime tracing."
 }
-if ($winSource.Contains('static void TraceRenameLiteUi(')) {
+if ($winSource.Contains('static void TraceRenameLiteUi(const std::wstring& message) {')) {
     throw "UI trace helper already exists in the unmodified source."
 }
 $winSource = $winSource.Replace($markAnchor,
