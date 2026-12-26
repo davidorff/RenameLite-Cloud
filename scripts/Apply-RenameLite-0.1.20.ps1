@@ -238,9 +238,15 @@ static void TraceRenameLiteUi(const std::wstring& message) {
 $markAnchor = 'void MarkEditorDirty() {'
 if (!$winSource.Contains($markAnchor)) { throw "Could not locate MarkEditorDirty for runtime tracing." }
 $winSource = $winSource.Replace($markAnchor, $markAnchor + $nl + '    TraceRenameLiteUi(L"MARK_EDITOR_DIRTY_ENTER");')
+$markFunctionPattern = '(?ms)^void MarkEditorDirty\(\)\s*\{.*?^\}'
+$markFunctionMatches = [regex]::Matches($winSource, $markFunctionPattern)
+if ($markFunctionMatches.Count -ne 1) {
+    throw "Expected exactly one MarkEditorDirty function for runtime tracing."
+}
+$markFunction = $markFunctionMatches[0].Value
 $readDraftAnchor = '    ReadEditorDraft();'
-if (([regex]::Matches($winSource, [regex]::Escape($readDraftAnchor))).Count -ne 1) {
-    throw "Expected one ReadEditorDraft call inside MarkEditorDirty."
+if (([regex]::Matches($markFunction, [regex]::Escape($readDraftAnchor))).Count -ne 1) {
+    throw "Expected one ReadEditorDraft call inside the isolated MarkEditorDirty function."
 }
 $readDraftLog = @'
     ReadEditorDraft();
@@ -248,7 +254,10 @@ $readDraftLog = @'
         L"] replace=[" + g.editorRule.replace + L"] selectedRule=" +
         std::to_wstring(g.selectedRule) + L" dirty=" + (g.editorDirty ? L"1" : L"0"));
 '@
-$winSource = $winSource.Replace($readDraftAnchor, $readDraftLog.TrimEnd())
+$patchedMarkFunction = $markFunction.Replace($readDraftAnchor, $readDraftLog.TrimEnd())
+$winSource = $winSource.Substring(0, $markFunctionMatches[0].Index) +
+    $patchedMarkFunction +
+    $winSource.Substring($markFunctionMatches[0].Index + $markFunctionMatches[0].Length)
 $refreshPattern = '(?m)^void RefreshPreview\(\)\s*\{'
 if (([regex]::Matches($winSource, $refreshPattern)).Count -ne 1) {
     throw "Expected exactly one void RefreshPreview() definition for runtime tracing."
