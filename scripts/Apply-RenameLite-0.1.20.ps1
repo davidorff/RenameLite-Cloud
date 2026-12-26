@@ -28,8 +28,9 @@ function Replace-RegexOnce([string]$Text, [string]$Pattern, [string]$Replacement
 # Use an explicit character-folding matcher for case-only replacements.
 $enginePath = Join-Path $SourceRoot "src/core/RenameEngine.cpp"
 $engine = Read-Text $enginePath
-$includeBlock = "#include <cstdlib>" + $nl + "#include <fstream>" + $nl
-if (!$engine.Contains("#include <fstream>")) { $engine = $includeBlock + $engine }
+foreach ($header in @("#include <cstdlib>", "#include <fstream>", "#include <string>")) {
+    if (!$engine.Contains($header)) { $engine = $header + $nl + $engine }
+}
 $foldCaseHelper = @'
 static void TraceRenameLite(const std::wstring& message) {
     const char* temp = std::getenv("TEMP");
