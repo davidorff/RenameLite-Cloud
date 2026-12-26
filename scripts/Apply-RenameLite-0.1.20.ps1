@@ -23,8 +23,9 @@ function Replace-RegexOnce([string]$Text, [string]$Pattern, [string]$Replacement
 }
 
 # 0.1.19 already installs the case-only detector and literal replacement path.
-# The defect was that regex mode still took precedence, so the special case
-# never reached the case-insensitive literal matcher when regex was checked.
+# The earlier case-only route relied on the generic literal matcher, whose
+# runtime behavior did not replace differently-cased ASCII source text in GUI tests.
+# Use an explicit character-folding matcher for case-only replacements.
 $enginePath = Join-Path $SourceRoot "src/core/RenameEngine.cpp"
 $engine = Read-Text $enginePath
 $regexBranch = 'if (rule.useRegex) {'
@@ -109,7 +110,8 @@ check("ReplaceLiteralCaseInsensitive" in engine and
       "ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount)" in engine,
       "case-only replacements use an explicit case-insensitive literal matcher and preserve the exact replacement spelling")
 '@
-$validator = $validator.TrimEnd() + $nl + $nl + $explicitCaseOnlyCheck + $nlWrite-Text $validatorPath $validator
+$validator = $validator.TrimEnd() + $nl + $nl + $explicitCaseOnlyCheck + $nl
+Write-Text $validatorPath $validator
 
 # Product version and installer metadata.
 $cmakePath = Join-Path $SourceRoot "CMakeLists.txt"
