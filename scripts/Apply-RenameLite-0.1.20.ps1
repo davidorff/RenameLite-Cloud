@@ -14,6 +14,14 @@ function Replace-LiteralOnce([string]$Text, [string]$Old, [string]$New, [string]
     return $Text.Replace($Old, $New)
 }
 
+function Replace-RegexOnce([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
+    $matches = [regex]::Matches($Text, $Pattern)
+    if ($matches.Count -ne 1) { throw "$Label expected exactly one match, found $($matches.Count)." }
+    $value = $Replacement
+    $block = { param($m) return $value }.GetNewClosure()
+    return ([regex]::new($Pattern)).Replace($Text, [System.Text.RegularExpressions.MatchEvaluator]$block, 1)
+}
+
 # 0.1.19 already installs the case-only detector and literal replacement path.
 # The defect was that regex mode still took precedence, so the special case
 # never reached the case-insensitive literal matcher when regex was checked.
@@ -21,10 +29,56 @@ $enginePath = Join-Path $SourceRoot "src/core/RenameEngine.cpp"
 $engine = Read-Text $enginePath
 $regexBranch = 'if (rule.useRegex) {'
 $engine = Replace-LiteralOnce $engine $regexBranch 'if (rule.useRegex && !IsCaseOnlyReplacement(rule.search, rule.replace)) {' "route case-only replacements out of regex mode"
+$caseInsensitiveHelper = @'
+std::wstring ReplaceLiteralCaseInsensitive(const std::wstring& input,
+                                             const std::wstring& search,
+                                             const std::wstring& replacement,
+                                             std::size_t& matchCount) {
+    matchCount = 0;
+    if (search.empty()) return input;
+
+    std::wstring output;
+    output.reserve(input.size());
+    std::size_t copyStart = 0;
+    std::size_t position = 0;
+    while (position + search.size() <= input.size()) {
+        bool matched = true;
+        for (std::size_t i = 0; i < search.size(); ++i) {
+            if (std::towlower(input[position + i]) != std::towlower(search[i])) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) {
+            output.append(input, copyStart, position - copyStart);
+            output.append(replacement);
+            position += search.size();
+            copyStart = position;
+            ++matchCount;
+        } else {
+            ++position;
+        }
+    }
+    output.append(input, copyStart, std::wstring::npos);
+    return output;
+}
+'@
+$engine = Replace-LiteralOnce $engine 'std::wstring ReplaceLiteral(const std::wstring& input, const std::wstring& search,' ($caseInsensitiveHelper + $nl + 'std::wstring ReplaceLiteral(const std::wstring& input, const std::wstring& search,') "explicit case-insensitive literal replacement helper"
 if (!$engine.Contains('const bool caseOnlyReplacement = IsCaseOnlyReplacement(rule.search, rule.replace);') -or
     !$engine.Contains('rule.caseSensitive && !caseOnlyReplacement')) {
     throw "The 0.1.19 case-only literal replacement path is missing."
 }
+$caseOnlyCallPattern = 'const bool caseOnlyReplacement = IsCaseOnlyReplacement\(rule\.search, rule\.replace\);\s*step\.output = ReplaceLiteral\(working, rule\.search, rule\.replace,\s*rule\.caseSensitive && !caseOnlyReplacement, step\.matchCount\);'
+$caseOnlyCallReplacement = @'
+const bool caseOnlyReplacement = IsCaseOnlyReplacement(rule.search, rule.replace);
+                        if (caseOnlyReplacement) {
+                            step.output = ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount);
+                        } else {
+                            step.output = ReplaceLiteral(working, rule.search, rule.replace,
+                                                         rule.caseSensitive, step.matchCount);
+                        }
+'@
+$engine = Replace-RegexOnce $engine $caseOnlyCallPattern $caseOnlyCallReplacement "explicit case-only matching and replacement dispatch"
 Write-Text $enginePath $engine
 
 # Keep the original case-sensitive semantics for all ordinary regex rules.
@@ -48,7 +102,14 @@ $validator = $validator.Replace(
     '"same-spelling case-only replacements match and apply even when case-sensitive mode is checked"',
     '"case-only replacements bypass regex mode and use the case-insensitive literal path even when both options are checked"'
 )
-Write-Text $validatorPath $validator
+$explicitCaseOnlyCheck = @'
+check("ReplaceLiteralCaseInsensitive" in engine and
+      "std::towlower(input[position + i])" in engine and
+      "if (caseOnlyReplacement)" in engine and
+      "ReplaceLiteralCaseInsensitive(working, rule.search, rule.replace, step.matchCount)" in engine,
+      "case-only replacements use an explicit case-insensitive literal matcher and preserve the exact replacement spelling")
+'@
+$validator = $validator.TrimEnd() + $nl + $nl + $explicitCaseOnlyCheck + $nlWrite-Text $validatorPath $validator
 
 # Product version and installer metadata.
 $cmakePath = Join-Path $SourceRoot "CMakeLists.txt"
