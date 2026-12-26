@@ -244,6 +244,12 @@ jobs:
           $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
           & ".\scripts\Apply-RenameLite-0.1.20.ps1" -SourceRoot $srcRoot
           if (-not $?) { throw "Could not apply RenameLite 0.1.20 case-folded literal conversion fix." }
+      - name: Apply RenameLite 0.1.21 real case-only rename regression fixes
+        shell: pwsh
+        run: |
+          $srcRoot = Join-Path $env:GITHUB_WORKSPACE "RenameLite_0.1.5"
+          & ".\scripts\Apply-RenameLite-0.1.21.ps1" -SourceRoot $srcRoot
+          if (-not $?) { throw "Could not apply RenameLite 0.1.21 real case-only rename regression fixes." }
 
       - name: Validate, build, install-test and package RenameLite x64 installer
         shell: pwsh
@@ -1237,8 +1243,10 @@ jobs:
               Write-Output "Verified ${label}: preview, actual Apply rename and Undo restoration."
             }
 
-            Invoke-CaseOnlyRenameSmoke "i'm" "i'M" "i'M MOON 'quoted' & [data] (한글) file.txt" "apostrophe search pattern i'm -> i'M"
-            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "I'M MooN 'quoted' & [data] (한글) file.txt" "mixed-case conversion moon -> MooN"
+            # Source fixtures deliberately contain the exact lowercase words.
+            # The previous moon fixture already contained "MooN", so it was a no-op.
+            Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "i'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
+            Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm moon 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
             # Clicking an option marks the unselected scratch editor dirty, so do not
