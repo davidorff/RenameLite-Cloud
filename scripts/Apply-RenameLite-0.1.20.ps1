@@ -236,9 +236,16 @@ static void TraceRenameLiteUi(const std::wstring& message) {
 }
 '@
 $markAnchor = 'void MarkEditorDirty() {'
-if (!$winSource.Contains($markAnchor)) { throw "Could not locate MarkEditorDirty for runtime tracing." }
-$winSource = $winSource.Replace($markAnchor, $markAnchor + $nl + '    TraceRenameLiteUi(L"MARK_EDITOR_DIRTY_ENTER");')
-$markFunctionPattern = '(?ms)^void MarkEditorDirty\(\)\s*\{.*?^\}'
+if (([regex]::Matches($winSource, [regex]::Escape($markAnchor))).Count -ne 1) {
+    throw "Expected exactly one MarkEditorDirty anchor for runtime tracing."
+}
+if ($winSource.Contains('static void TraceRenameLiteUi(')) {
+    throw "UI trace helper already exists in the unmodified source."
+}
+$winSource = $winSource.Replace($markAnchor,
+    $uiTraceHelper + $nl + $markAnchor + $nl +
+    '    TraceRenameLiteUi(L"MARK_EDITOR_DIRTY_ENTER");')
+$markFunctionPattern = '(?ms)^(?<functionIndent>[ \t]*)void MarkEditorDirty\(\)[ \t]*\{.*?^\k<functionIndent>\}'
 $markFunctionMatches = [regex]::Matches($winSource, $markFunctionPattern)
 if ($markFunctionMatches.Count -ne 1) {
     throw "Expected exactly one MarkEditorDirty function for runtime tracing."
