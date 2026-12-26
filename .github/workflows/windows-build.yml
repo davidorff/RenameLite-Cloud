@@ -797,10 +797,6 @@ jobs:
             }
 
             $shellSmokeDir = Join-Path $env:RUNNER_TEMP "RenameLite Shell Smoke"
-            $engineTracePath = Join-Path $env:TEMP "RenameLite-EngineTrace.log"
-            if (Test-Path -LiteralPath $engineTracePath) {
-              Remove-Item -LiteralPath $engineTracePath -Force
-            }
             New-Item -ItemType Directory -Path $shellSmokeDir -Force | Out-Null
             $shellFile1 = Join-Path $shellSmokeDir "fIrSt's fILe wITh sPaces.tXt"
             $shellFile2 = Join-Path $shellSmokeDir "I'M MOON 'quoted' & [data] (한글) file.txt"
@@ -1163,13 +1159,6 @@ jobs:
                 throw "$label native edit change did not activate the unselected scratch rule. Status='$statusValue'."
               }
               Start-Sleep -Milliseconds 250
-              if (Test-Path -LiteralPath $engineTracePath) {
-                Write-Output "----- RenameLite engine diagnostic trace -----"
-                Get-Content -LiteralPath $engineTracePath | ForEach-Object { Write-Output "ENGINE_TRACE $_" }
-                Write-Output "----- End RenameLite engine diagnostic trace -----"
-              } else {
-                Write-Output "ENGINE_TRACE_FILE_NOT_CREATED: case-only preview path did not write engine diagnostics."
-              }
               $preview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, 0, 1)
               if ($preview -cne $expected) {
                 throw "$label preview mismatch. Expected '$expected'; got '$preview'."
