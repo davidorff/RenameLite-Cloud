@@ -14,6 +14,7 @@ on:
       - 'CMakeLists.txt'
       - 'README.md'
       - 'CHANGELOG*'
+      - '.github/workflows/windows-build.yml'
   # Keep a manual fallback for recovery and controlled rebuilds.
   workflow_dispatch:
 
