@@ -35,8 +35,8 @@ if(!$win.Contains('#pragma comment(lib, "Shell32.lib")')) {
 # The exact 0.1.22 final-commit loop is retained. Notifications are appended
 # after every destination has passed exact-case verification, so a transaction
 # that rolls back never tells Explorer that an uncommitted rename succeeded.
-# Insert at the sole successful return from RunMoveTransaction. This avoids
-# depending on formatting of the staged move/rollback implementation.
+# Insert immediately before the first success return after the exact-name checks.
+# There may be an earlier return true for an empty transaction; skip it.
 $notifyBlock = @'
     // Notify Windows Explorer only after the complete transaction has committed.
     for (const auto& move : moves) {
@@ -47,21 +47,28 @@ $notifyBlock = @'
             move.to.c_str());
     }
 '@
-$transactionPattern='(?s)(bool RunMoveTransaction\([^{}]*\{.*?)(return true;)(\s*\})'
-$transactionMatches=[regex]::Matches($win,$transactionPattern)
-if($transactionMatches.Count -ne 1) {
-    throw "Expected exactly one successful return in RunMoveTransaction for the post-commit Shell notification; found $($transactionMatches.Count)."
+$transactionStart=$win.IndexOf('bool RunMoveTransaction(')
+$verifyIndex=$win.IndexOf('if (!HasExactFilenameOnDisk(s.to))',$transactionStart)
+if($transactionStart -lt 0 -or $verifyIndex -lt $transactionStart) {
+    throw "Could not locate the exact-case verification inside RunMoveTransaction."
 }
-$notificationEvaluator = {
-    param($match)
-    return $match.Groups[1].Value + $nl +
-        $notifyBlock.TrimEnd() + $nl +
-        '    ' + $match.Groups[2].Value + $match.Groups[3].Value
-}.GetNewClosure()
-$win=[regex]::new($transactionPattern).Replace(
-    $win,
-    [System.Text.RegularExpressions.MatchEvaluator]$notificationEvaluator,
-    1)
+$successReturnIndex=$win.IndexOf('return true;',$verifyIndex)
+if($successReturnIndex -lt $verifyIndex) {
+    throw "Could not locate the successful transaction return after exact-case verification."
+}
+$returnLineStart=$win.LastIndexOf($nl,$successReturnIndex)
+if($returnLineStart -lt $verifyIndex) {
+    throw "The successful transaction return is not on its own line."
+}
+$returnLineStart++
+$returnIndent=$win.Substring($returnLineStart,$successReturnIndex-$returnLineStart)
+if($returnIndent -notmatch '^[ \t]*$') {
+    throw "The successful transaction return line contains unexpected preceding code."
+}
+if($win.Contains('SHChangeNotify(')) {
+    throw "A Shell notification call already exists; refusing to insert a duplicate."
+}
+$win=$win.Insert($returnLineStart,$nl+$notifyBlock.TrimEnd()+$nl)
 
 # Advance the visible build marker while preserving the existing disk-verification wording.
 $oldMessage='MessageBoxW(g.window,(std::wstring(L"RenameLite 0.1.23\r\n")+std::to_wstring(moves.size())+L"개 파일의 이름을 변경했고, 요청한 대소문자가 디스크에 기록된 것을 확인했습니다.\r\n되돌리기 버튼으로 복원할 수 있습니다.").c_str(),L"완료 - RenameLite 0.1.23",MB_OK|MB_ICONINFORMATION);'

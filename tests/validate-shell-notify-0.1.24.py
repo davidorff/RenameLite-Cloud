@@ -24,7 +24,7 @@ transaction_start = win.find("bool RunMoveTransaction(")
 transaction_end = win.find("\n}", transaction_start + 1) if transaction_start >= 0 else -1
 notify_pos = win.find("SHChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
 verify_pos = win.find("if (!HasExactFilenameOnDisk(s.to))", transaction_start + 1) if transaction_start >= 0 else -1
-return_pos = win.find("return true;", transaction_start + 1) if transaction_start >= 0 else -1
+return_pos = win.find("return true;", verify_pos + 1) if verify_pos >= 0 else -1
 loop_close = win.find("\n    }\n\n    // Notify Windows Explorer", verify_pos) if verify_pos >= 0 else -1
 transaction_body = win[transaction_start:transaction_end] if transaction_end > transaction_start else ""
 false_returns = [pos for pos in range(len(transaction_body)) if transaction_body.startswith("return false;", pos)]
