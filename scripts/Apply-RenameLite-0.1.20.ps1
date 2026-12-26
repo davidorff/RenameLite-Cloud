@@ -54,7 +54,7 @@ bool IsCaseOnlyReplacement(const std::wstring& search, const std::wstring& repla
     return hasCaseChange;
 }
 '@
-$engine = Replace-RegexOnce $engine $detectorPattern $detectorReplacement "instrument case-only detector"
+$engine = Replace-RegexOnce $engine $detectorPattern $detectorReplacement "replace case-only detector"
 $regexBranch = 'if (rule.useRegex) {'
 $engine = Replace-LiteralOnce $engine $regexBranch 'if (rule.useRegex && !IsCaseOnlyReplacement(rule.search, rule.replace)) {' "route case-only replacements out of regex mode"
 $caseInsensitiveHelper = @'
