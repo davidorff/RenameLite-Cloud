@@ -678,6 +678,9 @@ jobs:
                 const uint INPUT_KEYBOARD = 1;
                 const uint KEYEVENTF_UNICODE = 0x0004;
                 const uint KEYEVENTF_KEYUP = 0x0002;
+                int inputSize = Marshal.SizeOf(typeof(INPUT));
+                if (IntPtr.Size == 8 && inputSize != 32)
+                  throw new InvalidOperationException("Unexpected x64 INPUT structure size: " + inputSize);
                 INPUT[] inputs = new INPUT[value.Length * 2];
                 for (int i = 0; i < value.Length; ++i) {
                   inputs[i * 2].type = INPUT_KEYBOARD;
@@ -815,6 +818,13 @@ jobs:
                 $clearedLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
                 if ($clearedBuffer.Length -ne 0 -or $clearedLength -ne 0) {
                   throw "WM_SETTEXT clear verification failed: HWND=$edit; ControlId=$controlId; Text='$($clearedBuffer.ToString())'; Length=$clearedLength."
+                }
+                $guiInfoBeforeSend = New-Object RenameLiteShellSmoke+GUITHREADINFO
+                $guiInfoBeforeSend.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
+                if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoBeforeSend) -or
+                    $guiInfoBeforeSend.hwndFocus -ne $edit -or
+                    [RenameLiteShellSmoke]::GetForegroundWindow() -ne $mainWindow) {
+                  throw "Focus changed after clearing the edit and before SendInput: expectedFocus=$edit; actualFocus=$($guiInfoBeforeSend.hwndFocus); foreground=$([RenameLiteShellSmoke]::GetForegroundWindow()); mainWindow=$mainWindow."
                 }
 
                 # KEYEVENTF_UNICODE sends text through the system keyboard input
