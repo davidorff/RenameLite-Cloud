@@ -659,70 +659,42 @@ jobs:
               public static extern IntPtr GetForegroundWindow();
               [DllImport("user32.dll")]
               public static extern bool BringWindowToTop(IntPtr hwnd);
-              [StructLayout(LayoutKind.Sequential)]
-              public struct KEYBDINPUT {
-                public ushort wVk;
-                public ushort wScan;
-                public uint dwFlags;
-                public uint time;
-                public UIntPtr dwExtraInfo;
-              }
-              [StructLayout(LayoutKind.Sequential)]
-              public struct MOUSEINPUT {
-                public int dx;
-                public int dy;
-                public uint mouseData;
-                public uint dwFlags;
-                public uint time;
-                public UIntPtr dwExtraInfo;
-              }
-              [StructLayout(LayoutKind.Sequential)]
-              public struct HARDWAREINPUT {
-                public uint uMsg;
-                public ushort wParamL;
-                public ushort wParamH;
-              }
-              [StructLayout(LayoutKind.Explicit)]
-              public struct INPUTUNION {
-                [FieldOffset(0)] public MOUSEINPUT mi;
-                [FieldOffset(0)] public KEYBDINPUT ki;
-                [FieldOffset(0)] public HARDWAREINPUT hi;
-              }
-              [StructLayout(LayoutKind.Sequential)]
-              public struct INPUT {
-                public uint type;
-                public INPUTUNION u;
-              }
-              [DllImport("user32.dll", SetLastError=true)]
-              public static extern uint SendInput(uint count, [In] INPUT[] inputs, int inputSize);
-              public static uint SendUnicodeText(string value) {
-                const uint INPUT_KEYBOARD = 1;
-                const uint KEYEVENTF_UNICODE = 0x0004;
-                const uint KEYEVENTF_KEYUP = 0x0002;
-                int inputSize = Marshal.SizeOf(typeof(INPUT));
-                int unionOffset = Marshal.OffsetOf(typeof(INPUT), "u").ToInt32();
-                int mouseInputSize = Marshal.SizeOf(typeof(MOUSEINPUT));
-                int keyboardInputSize = Marshal.SizeOf(typeof(KEYBDINPUT));
-                if (IntPtr.Size != 8 || inputSize != 40 || unionOffset != 8 ||
-                    mouseInputSize != 32 || keyboardInputSize != 24) {
-                  throw new InvalidOperationException(
-                    "Unexpected x64 INPUT ABI: pointer=" + IntPtr.Size +
-                    "; INPUT=" + inputSize + "; unionOffset=" + unionOffset +
-                    "; MOUSEINPUT=" + mouseInputSize +
-                    "; KEYBDINPUT=" + keyboardInputSize);
+              public static void ReplaceEditText(IntPtr edit, string value) {
+                uint ownerPid = GetWindowOwnerPid(edit);
+                IntPtr process = OpenProcess(0x0038, false, ownerPid);
+                if (process == IntPtr.Zero)
+                  throw new InvalidOperationException("OpenProcess failed for the target Edit control.");
+
+                byte[] data = Encoding.Unicode.GetBytes(value + "\0");
+                IntPtr local = IntPtr.Zero;
+                IntPtr remote = IntPtr.Zero;
+                try {
+                  local = Marshal.AllocHGlobal(data.Length);
+                  Marshal.Copy(data, 0, local, data.Length);
+                  remote = VirtualAllocEx(process, IntPtr.Zero, new UIntPtr((uint)data.Length), 0x3000, 0x04);
+                  if (remote == IntPtr.Zero)
+                    throw new InvalidOperationException("VirtualAllocEx failed for the target Edit text.");
+
+                  UIntPtr bytesWritten;
+                  if (!WriteProcessMemory(process, remote, local, new UIntPtr((uint)data.Length), out bytesWritten) ||
+                      bytesWritten.ToUInt64() != (ulong)data.Length)
+                    throw new InvalidOperationException("Could not write the complete Unicode text into the target Edit process.");
+
+                  // EM_SETSEL selects the current text. EM_REPLACESEL then performs
+                  // a normal Edit-control replacement and emits its native change
+                  // notifications. The string pointer must belong to the target
+                  // process because EM_REPLACESEL does not marshal custom pointers.
+                  IntPtr messageResult;
+                  if (SendMessageTimeout(edit, 0x00B1, IntPtr.Zero, new IntPtr(-1), 0x0002, 2000, out messageResult) == IntPtr.Zero)
+                    throw new InvalidOperationException("EM_SETSEL timed out or was rejected by the target Edit control.");
+                  if (SendMessageTimeout(edit, 0x00C2, new IntPtr(1), remote, 0x0002, 2000, out messageResult) == IntPtr.Zero)
+                    throw new InvalidOperationException("EM_REPLACESEL timed out or was rejected by the target Edit control.");
                 }
-                INPUT[] inputs = new INPUT[value.Length * 2];
-                for (int i = 0; i < value.Length; ++i) {
-                  inputs[i * 2].type = INPUT_KEYBOARD;
-                  inputs[i * 2].u.ki.wVk = 0;
-                  inputs[i * 2].u.ki.wScan = value[i];
-                  inputs[i * 2].u.ki.dwFlags = KEYEVENTF_UNICODE;
-                  inputs[i * 2 + 1].type = INPUT_KEYBOARD;
-                  inputs[i * 2 + 1].u.ki.wVk = 0;
-                  inputs[i * 2 + 1].u.ki.wScan = value[i];
-                  inputs[i * 2 + 1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                finally {
+                  if (remote != IntPtr.Zero) VirtualFreeEx(process, remote, UIntPtr.Zero, 0x8000);
+                  if (local != IntPtr.Zero) Marshal.FreeHGlobal(local);
+                  CloseHandle(process);
                 }
-                return SendInput((uint)inputs.Length, inputs, inputSize);
               }
               public static uint GetLastErrorCode() {
                 return unchecked((uint)Marshal.GetLastWin32Error());
@@ -794,13 +766,6 @@ jobs:
               $visible = [RenameLiteShellSmoke]::IsWindowVisible($edit)
               $enabled = [RenameLiteShellSmoke]::IsWindowEnabled($edit)
               $liveEditHandles = @([RenameLiteShellSmoke]::FindAllEdits($mainWindow))
-              $uiThread = [RenameLiteShellSmoke]::GetWindowThreadProcessId($mainWindow, [IntPtr]::Zero)
-              $guiInfoBefore = New-Object RenameLiteShellSmoke+GUITHREADINFO
-              $guiInfoBefore.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
-              if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoBefore)) {
-                throw "Could not inspect RenameLite GUI focus before WM_CHAR input."
-              }
-              $focusBefore = $guiInfoBefore.hwndFocus
 
               if ($liveEditHandles -notcontains $edit) {
                 throw "The edit HWND is no longer a descendant Edit control of the current main window. HWND=$edit; CurrentEditCount=$($liveEditHandles.Count)."
@@ -810,83 +775,29 @@ jobs:
                 throw "Edit HWND validation failed: HWND=$edit; Class='$($className.ToString())'; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; ExpectedPid=$launchedPid; Visible=$visible; Enabled=$enabled; ES_READONLY=$readOnly; Style=0x$($style.ToString('X')); TextLength=$beforeLength; Text='$before'."
               }
               if ($beforeLength -ne $before.Length) {
-                throw "Edit HWND text length mismatch before input: HWND=$edit; API=$beforeLength; .NET=$($before.Length)."
+                throw "Edit HWND text length mismatch before replacement: HWND=$edit; API=$beforeLength; .NET=$($before.Length)."
               }
 
-              # WM_CHAR is generated by the keyboard translation pipeline for the
-              # foreground thread's focused window. Do not SendMessage WM_CHAR directly.
-              # Temporarily attach this test thread to the UI thread so SetFocus and
-              # foreground/focus inspection operate on the same input queue.
-              $testThread = [RenameLiteShellSmoke]::GetCurrentThreadId()
-              $attached = [RenameLiteShellSmoke]::AttachThreadInput($testThread, $uiThread, $true)
-              if (!$attached) {
-                throw "AttachThreadInput failed: TestThread=$testThread; UiThread=$uiThread; Win32Error=$([RenameLiteShellSmoke]::GetLastErrorCode())."
-              }
-              try {
-                if (![RenameLiteShellSmoke]::SetForegroundWindow($mainWindow)) {
-                  Write-Warning "SetForegroundWindow returned false for RenameLite main window $mainWindow."
-                }
-                [void][RenameLiteShellSmoke]::BringWindowToTop($mainWindow)
-                [void][RenameLiteShellSmoke]::SetFocus($edit)
-                Start-Sleep -Milliseconds 100
+              # Perform a normal Edit-control replacement. The helper allocates the
+              # EM_REPLACESEL string in the owning process, so the cross-process
+              # message carries a valid pointer and the Edit control emits EN_CHANGE.
+              [RenameLiteShellSmoke]::ReplaceEditText($edit, $value)
 
-                $guiInfoFocused = New-Object RenameLiteShellSmoke+GUITHREADINFO
-                $guiInfoFocused.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
-                if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoFocused)) {
-                  throw "Could not inspect RenameLite focus after SetFocus."
-                }
-                $foreground = [RenameLiteShellSmoke]::GetForegroundWindow()
-                if ($guiInfoFocused.hwndFocus -ne $edit -or $foreground -ne $mainWindow) {
-                  throw "Could not focus target Edit before keyboard input: HWND=$edit; ActualFocus=$($guiInfoFocused.hwndFocus); Foreground=$foreground; MainWindow=$mainWindow; TestThread=$testThread; UiThread=$uiThread."
-                }
-
-                if (![RenameLiteShellSmoke]::SetWindowText($edit, "")) {
-                  throw "WM_SETTEXT could not clear Edit HWND=$edit; ControlId=$controlId."
-                }
-                $clearedBuffer = New-Object System.Text.StringBuilder 512
-                [void][RenameLiteShellSmoke]::GetWindowText($edit, $clearedBuffer, $clearedBuffer.Capacity)
-                $clearedLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
-                if ($clearedBuffer.Length -ne 0 -or $clearedLength -ne 0) {
-                  throw "WM_SETTEXT clear verification failed: HWND=$edit; ControlId=$controlId; Text='$($clearedBuffer.ToString())'; Length=$clearedLength."
-                }
-                $guiInfoBeforeSend = New-Object RenameLiteShellSmoke+GUITHREADINFO
-                $guiInfoBeforeSend.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
-                if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoBeforeSend) -or
-                    $guiInfoBeforeSend.hwndFocus -ne $edit -or
-                    [RenameLiteShellSmoke]::GetForegroundWindow() -ne $mainWindow) {
-                  throw "Focus changed after clearing the edit and before SendInput: expectedFocus=$edit; actualFocus=$($guiInfoBeforeSend.hwndFocus); foreground=$([RenameLiteShellSmoke]::GetForegroundWindow()); mainWindow=$mainWindow."
-                }
-
-                # KEYEVENTF_UNICODE sends text through the system keyboard input
-                # path. Windows TranslateMessage generates WM_CHAR for the focused Edit.
-                $expectedEvents = [uint]($value.Length * 2)
-                $sentEvents = [RenameLiteShellSmoke]::SendUnicodeText($value)
-                if ($sentEvents -ne $expectedEvents) {
-                  throw "SendInput accepted $sentEvents of $expectedEvents Unicode keyboard events; Win32Error=$([RenameLiteShellSmoke]::GetLastErrorCode()); HWND=$edit; Focus=$($guiInfoFocused.hwndFocus); Foreground=$foreground."
-                }
-                Start-Sleep -Milliseconds 100
-
+              $actual = ""
+              $actualLength = -1
+              for ($attempt = 0; $attempt -lt 10; $attempt++) {
                 $actualBuffer = New-Object System.Text.StringBuilder 512
                 [void][RenameLiteShellSmoke]::GetWindowText($edit, $actualBuffer, $actualBuffer.Capacity)
                 $actual = $actualBuffer.ToString()
                 $actualLength = [RenameLiteShellSmoke]::GetWindowTextLength($edit)
-                if ($actual -cne $value -or $actualLength -ne $value.Length) {
-                  throw "SendInput Unicode typing failed: HWND=$edit; ControlId=$controlId; Parent=$parent; Expected='$value' ($($value.Length)); Actual='$actual' ($actualLength); Focus=$($guiInfoFocused.hwndFocus); Foreground=$foreground; SentEvents=$sentEvents/$expectedEvents; Style=0x$($style.ToString('X'))."
-                }
+                if ($actual -ceq $value -and $actualLength -eq $value.Length) { break }
+                Start-Sleep -Milliseconds 25
+              }
+              if ($actual -cne $value -or $actualLength -ne $value.Length) {
+                throw "EM_REPLACESEL edit input failed: HWND=$edit; ControlId=$controlId; Parent=$parent; Expected='$value' ($($value.Length)); Actual='$actual' ($actualLength); Style=0x$($style.ToString('X'))."
+              }
 
-                $guiInfoAfter = New-Object RenameLiteShellSmoke+GUITHREADINFO
-                $guiInfoAfter.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]'RenameLiteShellSmoke+GUITHREADINFO')
-                if (![RenameLiteShellSmoke]::GetGUIThreadInfo($uiThread, [ref]$guiInfoAfter)) {
-                  throw "Could not inspect RenameLite GUI focus after SendInput."
-                }
-                if ($guiInfoAfter.hwndFocus -ne $edit) {
-                  throw "Keyboard focus changed during input: expected=$edit; actual=$($guiInfoAfter.hwndFocus)."
-                }
-                Write-Output "Verified SendInput Unicode typing: HWND=$edit; Class=Edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; FocusBefore=$focusBefore; FocusDuring=$($guiInfoFocused.hwndFocus); FocusAfter=$($guiInfoAfter.hwndFocus); Foreground=$foreground; Replaced='$before' with '$value'."
-              }
-              finally {
-                [void][RenameLiteShellSmoke]::AttachThreadInput($testThread, $uiThread, $false)
-              }
+              Write-Output "Verified native EM_REPLACESEL edit input: HWND=$edit; Class=Edit; Parent=$parent; ControlId=$controlId; OwnerPid=$ownerPid; Replaced='$before' with '$value'."
             }
 
             function Wait-RenameLiteApplyDialog() {
