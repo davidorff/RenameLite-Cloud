@@ -1245,7 +1245,7 @@ jobs:
 
             # Source fixtures deliberately contain the exact lowercase words.
             # The previous moon fixture already contained "MooN", so it was a no-op.
-            Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "i'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
+            Invoke-CaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "lowercase apostrophe source i'm -> I'm"
             Invoke-CaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "lowercase source moon -> MooN"
 
             # Perform real checkbox clicks only after all saved-rule navigation is complete.
