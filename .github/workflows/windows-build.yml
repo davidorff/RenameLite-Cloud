@@ -1249,6 +1249,93 @@ jobs:
               }
               Invoke-SelectedRuleCaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "saved-rule lowercase apostrophe i'm -> I'm"
               Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> MooN"
+              # Verify two case-only rules together on the same file, with both
+              # persisted entries enabled. This is the multi-rule usage scenario
+              # that the earlier isolated tests did not cover.
+              if ($preloadedRuleCount -lt 2) {
+                $addButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "규칙 추가")
+                if ($addButton -eq [IntPtr]::Zero) { throw "Could not add the second saved rule for the multi-rule regression." }
+                [void][RenameLiteShellSmoke]::SendMessageSimple($addButton, 0x00F5,
+                  [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 100
+                $preloadedRuleCount = [RenameLiteShellSmoke]::SendMessageSimple($rulesList, 0x018B,
+                  [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+                if ($preloadedRuleCount -lt 2) { throw "Could not create a second saved rule." }
+              }
+
+              Select-RenameLiteSavedRule 1
+              [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              $secondSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+              $secondReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+              Set-RenameLiteEditText $secondSearchEdit "moon"
+              Set-RenameLiteEditText $secondReplaceEdit "MooN"
+              if ((Get-RenameLiteControlText $secondSearchEdit) -cne "moon" -or
+                  (Get-RenameLiteControlText $secondReplaceEdit) -cne "MooN") {
+                throw "Could not prepare saved rule 2 for simultaneous case-only replacement."
+              }
+              Save-RenameLiteSelectedRuleDraft
+
+              Select-RenameLiteSavedRule 0
+              [void][RenameLiteShellSmoke]::SendMessageSimple($regexCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              [void][RenameLiteShellSmoke]::SendMessageSimple($caseCheck, 0x00F1,
+                [IntPtr]::new(1), [IntPtr]::Zero)
+              $firstSearchEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 0)
+              $firstReplaceEdit = [RenameLiteShellSmoke]::FindEditByOrdinal($mainWindow, 1)
+              Set-RenameLiteEditText $firstSearchEdit "i'm"
+              Set-RenameLiteEditText $firstReplaceEdit "I'm"
+              if ((Get-RenameLiteControlText $firstSearchEdit) -cne "i'm" -or
+                  (Get-RenameLiteControlText $firstReplaceEdit) -cne "I'm") {
+                throw "Could not prepare saved rule 1 for simultaneous case-only replacement."
+              }
+              Save-RenameLiteSelectedRuleDraft
+              Start-Sleep -Milliseconds 300
+
+              $multiExpected = "I'm MooN 'quoted' & [data] (한글) file.txt"
+              $multiPreview = [RenameLiteShellSmoke]::GetListViewSubItemText($previewWindow, $selectedRulePreviewRow, 1)
+              if ($multiPreview -cne $multiExpected) {
+                throw "Two simultaneous saved case-only rules preview mismatch. Expected '$multiExpected'; got '$multiPreview'."
+              }
+              $multiApplyButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "적용")
+              if ($multiApplyButton -eq [IntPtr]::Zero) { throw "Multi-rule Apply button was not found." }
+              $multiApplyParent = [RenameLiteShellSmoke]::GetParent($multiApplyButton)
+              $multiApplyId = [RenameLiteShellSmoke]::GetDlgCtrlID($multiApplyButton)
+              [void][RenameLiteShellSmoke]::PostMessage($multiApplyParent, 0x0111,
+                [IntPtr]::new($multiApplyId -band 0xFFFF), $multiApplyButton)
+              $multiCommitted = $false
+              for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $multiExpected })
+                if ($found.Count -eq 1) { $multiCommitted = $true; break }
+                Start-Sleep -Milliseconds 100
+              }
+              if (!$multiCommitted) { throw "Two simultaneous saved case-only rules did not rename the file to '$multiExpected'." }
+              $multiDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+              if ($multiDialog -ne [IntPtr]::Zero) {
+                [void][RenameLiteShellSmoke]::PostMessage($multiDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 100
+              }
+              $multiUndoButton = [RenameLiteShellSmoke]::FindButtonByText($mainWindow, "되돌리기")
+              if ($multiUndoButton -eq [IntPtr]::Zero) { throw "Multi-rule Undo button was not found." }
+              $multiUndoParent = [RenameLiteShellSmoke]::GetParent($multiUndoButton)
+              $multiUndoId = [RenameLiteShellSmoke]::GetDlgCtrlID($multiUndoButton)
+              [void][RenameLiteShellSmoke]::PostMessage($multiUndoParent, 0x0111,
+                [IntPtr]::new($multiUndoId -band 0xFFFF), $multiUndoButton)
+              $multiRestored = $false
+              for ($attempt = 0; $attempt -lt 80; $attempt++) {
+                $found = @(Get-ChildItem -LiteralPath $shellSmokeDir -File | Where-Object { $_.Name -ceq $selectedRuleOriginal })
+                if ($found.Count -eq 1) { $multiRestored = $true; break }
+                Start-Sleep -Milliseconds 100
+              }
+              if (!$multiRestored) { throw "Multi-rule Undo did not restore '$selectedRuleOriginal'." }
+              $multiDialog = [RenameLiteShellSmoke]::FindWindow("#32770", $null)
+              if ($multiDialog -ne [IntPtr]::Zero) {
+                [void][RenameLiteShellSmoke]::PostMessage($multiDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 100
+              }
+              Write-Output "Verified two simultaneous persisted case-only rules: combined preview, actual Apply and Undo."
 
 
             # Return to no selected rule, then prove both blank editors accept text before any rule is selected.
@@ -1482,7 +1569,7 @@ jobs:
           finally { Pop-Location }
 
       - name: Publish verified RenameLite 0.1.21 installer as Draft Release
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.event_name != 'push' || !contains(github.event.head_commit.message, 'test-only:'))
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
