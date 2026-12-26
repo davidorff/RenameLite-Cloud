@@ -1249,6 +1249,7 @@ jobs:
               }
               Invoke-SelectedRuleCaseOnlyRenameSmoke "i'm" "I'm" "I'm moon 'quoted' & [data] (한글) file.txt" "saved-rule lowercase apostrophe i'm -> I'm"
               Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MooN" "i'm MooN 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> MooN"
+              Invoke-SelectedRuleCaseOnlyRenameSmoke "moon" "MOON" "i'm MOON 'quoted' & [data] (한글) file.txt" "saved-rule lowercase moon -> all-uppercase MOON"
               # Verify two case-only rules together on the same file, with both
               # persisted entries enabled. This is the multi-rule usage scenario
               # that the earlier isolated tests did not cover.
