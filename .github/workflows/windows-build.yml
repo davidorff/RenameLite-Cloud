@@ -668,9 +668,30 @@ jobs:
                 public UIntPtr dwExtraInfo;
               }
               [StructLayout(LayoutKind.Sequential)]
+              public struct MOUSEINPUT {
+                public int dx;
+                public int dy;
+                public uint mouseData;
+                public uint dwFlags;
+                public uint time;
+                public UIntPtr dwExtraInfo;
+              }
+              [StructLayout(LayoutKind.Sequential)]
+              public struct HARDWAREINPUT {
+                public uint uMsg;
+                public ushort wParamL;
+                public ushort wParamH;
+              }
+              [StructLayout(LayoutKind.Explicit)]
+              public struct INPUTUNION {
+                [FieldOffset(0)] public MOUSEINPUT mi;
+                [FieldOffset(0)] public KEYBDINPUT ki;
+                [FieldOffset(0)] public HARDWAREINPUT hi;
+              }
+              [StructLayout(LayoutKind.Sequential)]
               public struct INPUT {
                 public uint type;
-                public KEYBDINPUT ki;
+                public INPUTUNION u;
               }
               [DllImport("user32.dll", SetLastError=true)]
               public static extern uint SendInput(uint count, [In] INPUT[] inputs, int inputSize);
@@ -679,20 +700,29 @@ jobs:
                 const uint KEYEVENTF_UNICODE = 0x0004;
                 const uint KEYEVENTF_KEYUP = 0x0002;
                 int inputSize = Marshal.SizeOf(typeof(INPUT));
-                if (IntPtr.Size == 8 && inputSize != 32)
-                  throw new InvalidOperationException("Unexpected x64 INPUT structure size: " + inputSize);
+                int unionOffset = Marshal.OffsetOf(typeof(INPUT), "u").ToInt32();
+                int mouseInputSize = Marshal.SizeOf(typeof(MOUSEINPUT));
+                int keyboardInputSize = Marshal.SizeOf(typeof(KEYBDINPUT));
+                if (IntPtr.Size != 8 || inputSize != 40 || unionOffset != 8 ||
+                    mouseInputSize != 32 || keyboardInputSize != 24) {
+                  throw new InvalidOperationException(
+                    "Unexpected x64 INPUT ABI: pointer=" + IntPtr.Size +
+                    "; INPUT=" + inputSize + "; unionOffset=" + unionOffset +
+                    "; MOUSEINPUT=" + mouseInputSize +
+                    "; KEYBDINPUT=" + keyboardInputSize);
+                }
                 INPUT[] inputs = new INPUT[value.Length * 2];
                 for (int i = 0; i < value.Length; ++i) {
                   inputs[i * 2].type = INPUT_KEYBOARD;
-                  inputs[i * 2].ki.wVk = 0;
-                  inputs[i * 2].ki.wScan = value[i];
-                  inputs[i * 2].ki.dwFlags = KEYEVENTF_UNICODE;
+                  inputs[i * 2].u.ki.wVk = 0;
+                  inputs[i * 2].u.ki.wScan = value[i];
+                  inputs[i * 2].u.ki.dwFlags = KEYEVENTF_UNICODE;
                   inputs[i * 2 + 1].type = INPUT_KEYBOARD;
-                  inputs[i * 2 + 1].ki.wVk = 0;
-                  inputs[i * 2 + 1].ki.wScan = value[i];
-                  inputs[i * 2 + 1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                  inputs[i * 2 + 1].u.ki.wVk = 0;
+                  inputs[i * 2 + 1].u.ki.wScan = value[i];
+                  inputs[i * 2 + 1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
                 }
-                return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+                return SendInput((uint)inputs.Length, inputs, inputSize);
               }
               public static uint GetLastErrorCode() {
                 return unchecked((uint)Marshal.GetLastWin32Error());
