@@ -219,7 +219,7 @@ Write-Output "Applied RenameLite 0.1.20: case-only replacements now use the lite
 # Runtime diagnosis: expose the actual GUI edit/change and preview call chain.
 $winPath = Join-Path $SourceRoot "src/win/RenameLiteWin.cpp"
 $winSource = Read-Text $winPath
-foreach ($header in @("#include <cstdlib>", "#include <fstream>", "#include <string>")) {
+foreach ($header in @("#include <cstdlib>", "#include <cstdint>", "#include <fstream>", "#include <string>")) {
     if (!$winSource.Contains($header)) { $winSource = $header + $nl + $winSource }
 }
 $uiTraceHelper = @'
@@ -257,9 +257,12 @@ if (([regex]::Matches($markFunction, [regex]::Escape($readDraftAnchor))).Count -
 }
 $readDraftLog = @'
     ReadEditorDraft();
-    TraceRenameLiteUi(std::wstring(L"MARK_EDITOR_DIRTY search=[") + g.editorRule.search +
-        L"] replace=[" + g.editorRule.replace + L"] selectedRule=" +
-        std::to_wstring(g.selectedRule) + L" dirty=" + (g.editorDirty ? L"1" : L"0"));
+    TraceRenameLiteUi(std::wstring(L"MARK_EDITOR_DIRTY searchHwnd=") +
+        std::to_wstring(reinterpret_cast<std::uintptr_t>(g.search)) +
+        L" replaceHwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(g.replace)) +
+        L" search=[" + g.editorRule.search + L"] replace=[" + g.editorRule.replace +
+        L"] selectedRule=" + std::to_wstring(g.selectedRule) +
+        L" dirty=" + (g.editorDirty ? L"1" : L"0"));
 '@
 $patchedMarkFunction = $markFunction.Replace($readDraftAnchor, $readDraftLog.TrimEnd())
 $winSource = $winSource.Substring(0, $markFunctionMatches[0].Index) +
@@ -281,7 +284,9 @@ if (([regex]::Matches($winSource, [regex]::Escape($wmCodeAnchor))).Count -ne 1) 
 $wmCodeLog = @'
     const int code = HIWORD(wp);
     TraceRenameLiteUi(std::wstring(L"WM_COMMAND id=") + std::to_wstring(id) +
-        L" code=" + std::to_wstring(code) + L" updating=" + (g.updating ? L"1" : L"0"));
+        L" code=" + std::to_wstring(code) + L" updating=" + (g.updating ? L"1" : L"0") +
+        L" searchHwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(g.search)) +
+        L" replaceHwnd=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(g.replace)));
 '@
 $winSource = $winSource.Replace($wmCodeAnchor, $wmCodeLog.TrimEnd())
 [System.IO.File]::WriteAllText($winPath, $winSource, [System.Text.UTF8Encoding]::new($false))
