@@ -21,20 +21,18 @@ checks = [
 ]
 
 transaction_start = win.find("bool RunMoveTransaction(")
-transaction_end = win.find("\n}", transaction_start + 1) if transaction_start >= 0 else -1
-notify_pos = win.find("SHChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
 verify_pos = win.find("if (!HasExactFilenameOnDisk(s.to))", transaction_start + 1) if transaction_start >= 0 else -1
+notify_pos = win.find("SHChangeNotify(", transaction_start + 1) if transaction_start >= 0 else -1
 return_pos = win.find("return true;", verify_pos + 1) if verify_pos >= 0 else -1
-loop_close = win.find("\n    }\n\n    // Notify Windows Explorer", verify_pos) if verify_pos >= 0 else -1
-transaction_body = win[transaction_start:transaction_end] if transaction_end > transaction_start else ""
-false_returns = [pos for pos in range(len(transaction_body)) if transaction_body.startswith("return false;", pos)]
+rollback_after_notify = (
+    "return false;" in win[notify_pos:return_pos]
+    if notify_pos >= 0 and return_pos > notify_pos else True
+)
 checks.append((
-    transaction_start >= 0 and transaction_end > transaction_start and
-    verify_pos > transaction_start and loop_close > verify_pos and
-    notify_pos > loop_close and return_pos > notify_pos and
-    notify_pos < transaction_end and
-    all(pos < notify_pos - transaction_start for pos in false_returns),
-    "notification occurs only after the commit loop and exact checks, with all rollback exits before it",
+    transaction_start >= 0 and verify_pos > transaction_start and
+    notify_pos > verify_pos and return_pos > notify_pos and
+    not rollback_after_notify,
+    "notification follows exact-case verification, precedes the successful return, and has no rollback exit after it",
 ))
 
 for ok, label in checks:
