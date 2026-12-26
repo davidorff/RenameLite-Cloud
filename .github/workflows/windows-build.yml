@@ -887,12 +887,10 @@ jobs:
               throw "Resolved search/replacement HWNDs are not standard Edit controls owned by the launched RenameLite process."
             }
             Write-Output "Resolved search Edit HWND=$searchEdit; Parent=$([RenameLiteShellSmoke]::GetParent($searchEdit)); ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($searchEdit)); Bounds=($($searchRect.left),$($searchRect.top),$($searchRect.right),$($searchRect.bottom)); replacement Edit HWND=$replaceEdit; Parent=$([RenameLiteShellSmoke]::GetParent($replaceEdit)); ID=$([RenameLiteShellSmoke]::GetDlgCtrlID($replaceEdit)); Bounds=($($replaceRect.left),$($replaceRect.top),$($replaceRect.right),$($replaceRect.bottom))."
-            $searchText = New-Object System.Text.StringBuilder 512
-            $replaceText = New-Object System.Text.StringBuilder 512
-            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
-            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
+            $searchText = Get-RenameLiteControlText $searchEdit
+            $replaceText = Get-RenameLiteControlText $replaceEdit
             if ($searchText.Length -ne 0 -or $replaceText.Length -ne 0) {
-              throw "Search pattern and replacement must both be empty immediately after launch. Search='$($searchText.ToString())'; Replace='$($replaceText.ToString())'"
+              throw "Search pattern and replacement must both be empty immediately after launch. Search='$searchText'; Replace='$replaceText'"
             }
             $searchEnabledAtStart = [RenameLiteShellSmoke]::IsWindowEnabled($searchEdit)
             $replaceEnabledAtStart = [RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)
@@ -953,14 +951,12 @@ jobs:
             $ruleChangedNotify = [IntPtr]::new((1 -shl 16) -bor ($rulesControlId -band 0xFFFF))
             [void][RenameLiteShellSmoke]::SendMessageSimple($mainWindow, 0x0111, $ruleChangedNotify, $rulesList)
             Start-Sleep -Milliseconds 100
-            $searchText.Clear()
-            $replaceText.Clear()
-            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
-            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
+            $searchText = Get-RenameLiteControlText $searchEdit
+            $replaceText = Get-RenameLiteControlText $replaceEdit
             $searchEnabled = [RenameLiteShellSmoke]::IsWindowEnabled($searchEdit)
             $replaceEnabled = [RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)
             if (!$searchEnabled -or !$replaceEnabled) {
-              throw "Selecting a saved rule did not enable both editor fields. ListControlId=$rulesControlId; selectedIndex=$selectedRuleIndex; search='$($searchText.ToString())'; replace='$($replaceText.ToString())'; searchEnabled=$searchEnabled; replaceEnabled=$replaceEnabled."
+              throw "Selecting a saved rule did not enable both editor fields. ListControlId=$rulesControlId; selectedIndex=$selectedRuleIndex; search='$searchText'; replace='$replaceText'; searchEnabled=$searchEnabled; replaceEnabled=$replaceEnabled."
             }
             Write-Output "Verified selecting a saved rule enables both editor fields; their contents reflect the saved rule, including legitimately empty patterns."
 
@@ -1116,16 +1112,12 @@ jobs:
                 ![RenameLiteShellSmoke]::IsWindowEnabled($replaceEdit)) {
               throw "Search/replacement fields became disabled after clearing rule selection."
             }
-            if (![RenameLiteShellSmoke]::SetWindowText($searchEdit, "fIrSt") -or
-                ![RenameLiteShellSmoke]::SetWindowText($replaceEdit, "Scratch")) {
-              throw "Windows could not set text into the enabled, unselected editor fields."
-            }
-            $searchText.Clear()
-            $replaceText.Clear()
-            [void][RenameLiteShellSmoke]::GetWindowText($searchEdit, $searchText, $searchText.Capacity)
-            [void][RenameLiteShellSmoke]::GetWindowText($replaceEdit, $replaceText, $replaceText.Capacity)
-            if ($searchText.ToString() -cne "fIrSt" -or $replaceText.ToString() -cne "Scratch") {
-              throw "The unselected, empty editor fields did not accept typed text. Search='$($searchText.ToString())'; Replace='$($replaceText.ToString())'"
+            Set-RenameLiteEditText $searchEdit "fIrSt"
+            Set-RenameLiteEditText $replaceEdit "Scratch"
+            $searchText = Get-RenameLiteControlText $searchEdit
+            $replaceText = Get-RenameLiteControlText $replaceEdit
+            if ($searchText -cne "fIrSt" -or $replaceText -cne "Scratch") {
+              throw "The unselected, empty editor fields did not accept native Edit input. Search='$searchText'; Replace='$replaceText'"
             }
             Write-Output "Verified the initially empty, enabled editors accept actual search and replacement text with no saved rule selected."
 
